@@ -1,0 +1,10 @@
+# yamlfmt configuration (github.com/google/yamlfmt). Check: `make yaml-check`.
+gitignore_excludes: true
+# changie writes its fragments with 4-space indents; they are generated, not hand-edited.
+exclude:
+  - .changes
+formatter:
+  type: basic
+  retain_line_breaks_single: true
+  trim_trailing_whitespace: true
+  eof_newline: true

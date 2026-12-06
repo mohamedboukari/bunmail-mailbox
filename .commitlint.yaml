@@ -1,0 +1,37 @@
+# Conventional Commits rules for github.com/conventionalcommit/commitlint.
+# Run by the lefthook commit-msg hook and on PR titles in CI.
+# Check a message: `go tool -modfile=tools.mod commitlint lint --message <file>`.
+min-version: v0.13.0
+formatter: default
+rules:
+  - header-min-length
+  - header-max-length
+  - body-max-line-length
+  - type-empty
+  - type-enum
+  - description-empty
+severity:
+  default: error
+settings:
+  header-min-length:
+    argument: 10
+  header-max-length:
+    argument: 100
+  body-max-line-length:
+    argument: 100
+  type-empty: {}
+  description-empty: {}
+  type-enum:
+    argument:
+      - feat
+      - fix
+      - docs
+      - style
+      - refactor
+      - perf
+      - test
+      - build
+      - ci
+      - chore
+      - revert
+disable-default-ignores: false

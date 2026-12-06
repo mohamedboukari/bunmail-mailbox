@@ -1,0 +1,153 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    # labeled/unlabeled re-run the changelog gate when skip-changelog changes,
+    # edited re-checks the PR title. Every job runs on every event: skipping
+    # the tests on a label event would let a "skipped" result replace a red one.
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - labeled
+      - unlabeled
+      - edited
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: "*.sum"
+
+      - name: golangci-lint
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        with:
+          version: v2.15
+
+      - name: Format check
+        run: golangci-lint fmt --diff ./...
+
+      - name: go vet
+        run: go vet ./...
+
+      - name: go mod tidy
+        run: |
+          go mod tidy -diff
+          go mod tidy -diff -modfile=tools.mod
+
+      - name: YAML format check
+        run: go tool -modfile=tools.mod yamlfmt -lint .
+
+  test:
+    name: Test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: "*.sum"
+
+      - name: go test (race, shuffled, coverage)
+        run: go test -race -shuffle=on -covermode=atomic -coverprofile=cover.out ./...
+
+      - name: Coverage gate
+        run: go tool -modfile=tools.mod go-test-coverage --config .testcoverage.yml
+
+  deadcode:
+    name: Dead code (advisory)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Reports unreachable functions; code written ahead of its wiring is expected.
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: "*.sum"
+
+      - name: deadcode
+        run: go tool -modfile=tools.mod deadcode ./...
+
+  changelog:
+    name: Changelog fragment
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Require a fragment in .changes/unreleased/
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          SKIP: ${{ contains(github.event.pull_request.labels.*.name, 'skip-changelog') }}
+        run: |
+          if [ "$SKIP" = "true" ]; then
+            echo "skip-changelog label set; no fragment required."
+            exit 0
+          fi
+          changed="$(git diff --name-only "$BASE_SHA...$HEAD_SHA")"
+          if ! grep -qE '^(cmd/|internal/|migrations/|go\.mod$|Dockerfile$)' <<<"$changed"; then
+            echo "No shipped code changed; no fragment required."
+            exit 0
+          fi
+          added="$(git diff --name-only --diff-filter=A "$BASE_SHA...$HEAD_SHA" -- .changes/unreleased/)"
+          if grep -qE '\.ya?ml$' <<<"$added"; then
+            echo "Fragment found:"
+            echo "$added"
+            exit 0
+          fi
+          echo "::error::This PR changes shipped code but adds no changelog fragment. Run 'make changelog-new' (changie new), or add the skip-changelog label for an internal-only change."
+          exit 1
+
+  pr-title:
+    name: PR title (Conventional Commits)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: "*.sum"
+
+      # The squash-merge commit takes the PR title, so it must pass commitlint.
+      - name: commitlint
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: printf '%s\n' "$PR_TITLE" | go tool -modfile=tools.mod commitlint lint

@@ -1,0 +1,73 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(go build:*)",
+      "Bash(go test:*)",
+      "Bash(go vet:*)",
+      "Bash(gofmt -l:*)",
+      "Bash(golangci-lint run:*)",
+      "Bash(make check)",
+      "Bash(make help)",
+      "Bash(make fmt-check)",
+      "Bash(make lint)",
+      "Bash(make vet)",
+      "Bash(make tidy-check)",
+      "Bash(make test)",
+      "Bash(make test-race)",
+      "Bash(make cover)",
+      "Bash(make cover-check)",
+      "Bash(make deadcode)",
+      "Bash(make vuln)",
+      "Bash(make yaml-check)",
+      "Bash(golangci-lint fmt --diff:*)",
+      "Bash(golangci-lint config verify:*)",
+      "Bash(golangci-lint version:*)",
+      "Bash(go tool -modfile=tools.mod govulncheck:*)",
+      "Bash(go tool -modfile=tools.mod deadcode:*)",
+      "Bash(go tool -modfile=tools.mod go-test-coverage:*)",
+      "Bash(go tool -modfile=tools.mod commitlint lint:*)",
+      "Bash(go tool -modfile=tools.mod yamlfmt -lint:*)",
+      "Bash(go tool -modfile=tools.mod lefthook validate:*)",
+      "Bash(go tool -modfile=tools.mod changie batch auto --dry-run:*)",
+      "Bash(go mod tidy -diff:*)",
+      "Bash(git status:*)",
+      "Bash(git diff:*)",
+      "Bash(git log:*)",
+      "Bash(git show:*)",
+      "Bash(git branch:*)",
+      "Bash(gh pr view:*)",
+      "Bash(gh pr checks:*)",
+      "Bash(gh pr list:*)",
+      "Bash(gh pr diff:*)",
+      "Bash(gh issue view:*)",
+      "Bash(gh issue list:*)",
+      "Bash(gh run view:*)",
+      "Bash(gh run list:*)"
+    ]
+  },
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Write|Edit|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CLAUDE_PROJECT_DIR/.claude/hooks/no-em-dash.ts\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CLAUDE_PROJECT_DIR/.claude/hooks/no-em-dash.ts\"",
+            "timeout": 15
+          }
+        ]
+      }
+    ]
+  }
+}

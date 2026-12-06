@@ -1,0 +1,43 @@
+# changie configuration (github.com/miniscruff/changie).
+# A PR adds a fragment with `make changelog-new` (or `changie new`); a release
+# collects the fragments with `changie batch <version>` and `changie merge`.
+changesDir: .changes
+unreleasedDir: unreleased
+headerPath: header.tpl.md
+changelogPath: CHANGELOG.md
+versionExt: md
+# Keep a Changelog headings: "## [0.1.0] - 2026-12-06".
+versionFormat: '## [{{.Version}}] - {{.Time.Format "2006-01-02"}}'
+kindFormat: '### {{.Kind}}'
+# One bullet per fragment, linked to its issue when one is given.
+changeFormat: >-
+  - {{.Body}}{{if .Custom.Issue}} ([#{{.Custom.Issue}}](https://github.com/mohamedboukari/bunmail-mailbox/issues/{{.Custom.Issue}})){{end}}
+custom:
+  - key: Issue
+    label: Issue number
+    type: int
+    minInt: 1
+    optional: true
+# auto is the bump `changie batch auto` picks. Changed and Removed are minor
+# while the project is pre-1.0; switch them to major at 1.0.0.
+kinds:
+  - label: Added
+    auto: minor
+  - label: Changed
+    auto: minor
+  - label: Deprecated
+    auto: minor
+  - label: Removed
+    auto: minor
+  - label: Fixed
+    auto: patch
+  - label: Security
+    auto: patch
+# Blank lines around headings, as in the Keep a Changelog example.
+newlines:
+  afterChangelogHeader: 0
+  beforeChangelogVersion: 1
+  beforeKind: 1
+  afterKind: 1
+  endOfVersion: 1
+envPrefix: CHANGIE_

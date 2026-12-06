@@ -1,0 +1,71 @@
+# GoReleaser configuration, run by .github/workflows/release.yml on a v* tag.
+# Check locally: `go run github.com/goreleaser/goreleaser/v2@v2.20.5 check`.
+version: 2
+
+project_name: bunmail-mailbox
+
+before:
+  hooks:
+    # Refuse to release from an untidy module.
+    - go mod tidy -diff
+
+builds:
+  - id: mailboxd
+    main: ./cmd/mailboxd
+    binary: mailboxd
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+    goarch:
+      - amd64
+      - arm64
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w -X main.version={{ .Version }}
+    # Reproducible builds: file times come from the tagged commit.
+    mod_timestamp: "{{ .CommitTimestamp }}"
+
+archives:
+  - formats:
+      - tar.gz
+    files:
+      - LICENSE
+      - README.md
+      - CHANGELOG.md
+
+checksum:
+  name_template: checksums.txt
+
+docker_digest:
+  name_template: digests.txt
+
+dockers_v2:
+  - images:
+      - ghcr.io/mohamedboukari/bunmail-mailbox
+    tags:
+      - "{{ .Version }}"
+      # A pre-release (v0.2.0-rc.1) never moves latest.
+      - "{{ if not .Prerelease }}latest{{ end }}"
+    platforms:
+      - linux/amd64
+      - linux/arm64
+    labels:
+      org.opencontainers.image.title: "{{ .ProjectName }}"
+      org.opencontainers.image.source: https://github.com/mohamedboukari/bunmail-mailbox
+      org.opencontainers.image.version: "{{ .Version }}"
+      org.opencontainers.image.revision: "{{ .FullCommit }}"
+      org.opencontainers.image.created: "{{ .CommitDate }}"
+      org.opencontainers.image.licenses: MIT
+
+# Release notes come from changie (.changes/<version>.md, passed with
+# --release-notes in release.yml), so GoReleaser's git-log changelog is off.
+changelog:
+  disable: true
+
+release:
+  github:
+    owner: mohamedboukari
+    name: bunmail-mailbox
+  prerelease: auto

@@ -1,0 +1,49 @@
+# Dependabot reads go.mod only: the dev tools in tools.mod are bumped by hand
+# (`go get -tool -modfile=tools.mod <pkg>@<version>`).
+version: 2
+
+updates:
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: weekly
+    # Let a fresh release age a week before proposing it (supply-chain safety).
+    cooldown:
+      default-days: 7
+    groups:
+      go-modules:
+        patterns:
+          - "*"
+    commit-message:
+      prefix: build
+      include: scope
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    # Let a fresh release age a week before proposing it (supply-chain safety).
+    cooldown:
+      default-days: 7
+    groups:
+      github-actions:
+        patterns:
+          - "*"
+    commit-message:
+      prefix: ci
+      include: scope
+
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+    # Let a fresh release age a week before proposing it (supply-chain safety).
+    cooldown:
+      default-days: 7
+    groups:
+      docker:
+        patterns:
+          - "*"
+    commit-message:
+      prefix: build
+      include: scope

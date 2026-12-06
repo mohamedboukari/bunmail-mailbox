@@ -1,0 +1,10 @@
+# gitleaks configuration: the default rules, plus path allowlists for files
+# that hold hashes, not secrets. Used by the pre-commit hook and security.yml.
+title = "bunmail-mailbox gitleaks config"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Go module checksum files (tools.sum is the tools.mod go.sum)"
+paths = ['''(^|/)(go|tools)\.sum$''']

@@ -1,0 +1,13 @@
+# Coverage gate (github.com/vladopajic/go-test-coverage), run by `make cover-check`
+# in CI and the pre-push hook. Paths are relative to the module root.
+profile: cover.out
+threshold:
+  # A new file may start untested; the package and total floors still apply.
+  file: 0
+  package: 60
+  total: 70
+exclude:
+  paths:
+    # Wiring only; behaviour lives in internal/ and is covered there.
+    - ^cmd/
+force-annotation-comment: true

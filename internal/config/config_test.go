@@ -1,0 +1,209 @@
+package config
+
+import (
+	"errors"
+	"strings"
+	"testing"
+)
+
+// mapLookup turns a map into a LookupFunc, so tests never read or change the
+// real process environment.
+func mapLookup(env map[string]string) LookupFunc {
+	return func(key string) (string, bool) {
+		value, ok := env[key]
+		return value, ok
+	}
+}
+
+// validEnv returns a minimal environment that loads without error.
+func validEnv() map[string]string {
+	return map[string]string{
+		envIMAPTLSCertFile: "/certs/fullchain.pem",
+		envIMAPTLSKeyFile:  "/certs/privkey.pem",
+	}
+}
+
+func TestLoad(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		edit    func(env map[string]string)
+		want    IMAP
+		wantErr []error
+		// wantKeys are variable names the error must mention.
+		wantKeys []string
+	}{
+		{
+			name: "defaults",
+			edit: func(map[string]string) {},
+			want: IMAP{ListenAddr: ":993", TLSCertFile: "/certs/fullchain.pem", TLSKeyFile: "/certs/privkey.pem"},
+		},
+		{
+			name: "custom listen address with host",
+			edit: func(env map[string]string) { env[envIMAPListenAddr] = "127.0.0.1:1993" },
+			want: IMAP{ListenAddr: "127.0.0.1:1993", TLSCertFile: "/certs/fullchain.pem", TLSKeyFile: "/certs/privkey.pem"},
+		},
+		{
+			name: "values are trimmed and blank listen address falls back",
+			edit: func(env map[string]string) {
+				env[envIMAPListenAddr] = "   "
+				env[envIMAPTLSCertFile] = "  /certs/fullchain.pem\n"
+			},
+			want: IMAP{ListenAddr: ":993", TLSCertFile: "/certs/fullchain.pem", TLSKeyFile: "/certs/privkey.pem"},
+		},
+		{
+			name:     "missing certificate",
+			edit:     func(env map[string]string) { delete(env, envIMAPTLSCertFile) },
+			wantErr:  []error{ErrMissing},
+			wantKeys: []string{envIMAPTLSCertFile},
+		},
+		{
+			name:     "blank key",
+			edit:     func(env map[string]string) { env[envIMAPTLSKeyFile] = " " },
+			wantErr:  []error{ErrMissing},
+			wantKeys: []string{envIMAPTLSKeyFile},
+		},
+		{
+			name:     "listen address without port",
+			edit:     func(env map[string]string) { env[envIMAPListenAddr] = "localhost" },
+			wantErr:  []error{ErrInvalid},
+			wantKeys: []string{envIMAPListenAddr},
+		},
+		{
+			name:     "listen port out of range",
+			edit:     func(env map[string]string) { env[envIMAPListenAddr] = ":70000" },
+			wantErr:  []error{ErrInvalid},
+			wantKeys: []string{envIMAPListenAddr},
+		},
+		{
+			name: "every problem is reported at once",
+			edit: func(env map[string]string) {
+				env[envIMAPListenAddr] = ":0"
+				delete(env, envIMAPTLSCertFile)
+				delete(env, envIMAPTLSKeyFile)
+			},
+			wantErr:  []error{ErrInvalid, ErrMissing},
+			wantKeys: []string{envIMAPListenAddr, envIMAPTLSCertFile, envIMAPTLSKeyFile},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			env := validEnv()
+			tt.edit(env)
+
+			got, err := Load(mapLookup(env))
+			if len(tt.wantErr) == 0 {
+				if err != nil {
+					t.Fatalf("Load() error = %v, want nil", err)
+				}
+				if got.IMAP != tt.want {
+					t.Errorf("Load().IMAP = %+v, want %+v", got.IMAP, tt.want)
+				}
+				return
+			}
+
+			if err == nil {
+				t.Fatalf("Load() error = nil, want %v", tt.wantErr)
+			}
+			for _, want := range tt.wantErr {
+				if !errors.Is(err, want) {
+					t.Errorf("Load() error = %v, want it to match %v", err, want)
+				}
+			}
+			for _, key := range tt.wantKeys {
+				if !strings.Contains(err.Error(), key) {
+					t.Errorf("Load() error = %q, want it to name %s", err, key)
+				}
+			}
+			if got != (Config{}) {
+				t.Errorf("Load() config = %+v, want zero value on error", got)
+			}
+		})
+	}
+}
+
+func TestErrorsNeverContainValues(t *testing.T) {
+	t.Parallel()
+
+	const secret = "s3cret-value-that-must-not-leak"
+	env := validEnv()
+	env[envIMAPListenAddr] = secret
+
+	_, err := Load(mapLookup(env))
+	if err == nil {
+		t.Fatal("Load() error = nil, want an invalid address error")
+	}
+	if strings.Contains(err.Error(), secret) {
+		t.Errorf("Load() error = %q leaks the raw value", err)
+	}
+}
+
+func TestParseInt(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		raw     string
+		want    int
+		wantErr bool
+	}{
+		{name: "in range", raw: "42", want: 42},
+		{name: "lower bound", raw: "1", want: 1},
+		{name: "upper bound", raw: "100", want: 100},
+		{name: "surrounding space", raw: " 7 ", want: 7},
+		{name: "below range", raw: "0", wantErr: true},
+		{name: "above range", raw: "101", wantErr: true},
+		{name: "negative", raw: "-5", wantErr: true},
+		{name: "not a number", raw: "ten", wantErr: true},
+		{name: "empty", raw: "", wantErr: true},
+		{name: "float", raw: "1.5", wantErr: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			got, err := parseInt("TEST_INT", tt.raw, 1, 100)
+			if tt.wantErr {
+				if !errors.Is(err, ErrInvalid) {
+					t.Fatalf("parseInt(%q) error = %v, want ErrInvalid", tt.raw, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("parseInt(%q) error = %v, want nil", tt.raw, err)
+			}
+			if got != tt.want {
+				t.Errorf("parseInt(%q) = %d, want %d", tt.raw, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestOptionalEnv(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		env  map[string]string
+		want string
+	}{
+		{name: "unset uses fallback", env: map[string]string{}, want: "fallback"},
+		{name: "blank uses fallback", env: map[string]string{"KEY": "  "}, want: "fallback"},
+		{name: "set value is trimmed", env: map[string]string{"KEY": " value "}, want: "value"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			if got := optionalEnv(mapLookup(tt.env), "KEY", "fallback"); got != tt.want {
+				t.Errorf("optionalEnv() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}

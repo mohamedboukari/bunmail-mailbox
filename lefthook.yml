@@ -1,0 +1,74 @@
+# Git hooks, managed by lefthook (pinned in tools.mod). Install with `make hooks`.
+# Never bypass them with --no-verify: fix the cause instead.
+
+pre-commit:
+  # Sequential on purpose: formatters restage their fixes before the linters
+  # and tests look at the code.
+  parallel: false
+  jobs:
+    - name: go-fmt
+      glob: "*.go"
+      run: |
+        GL=$(command -v golangci-lint || echo "$(go env GOPATH)/bin/golangci-lint")
+        "$GL" fmt {staged_files}
+      stage_fixed: true
+
+    - name: golangci-lint
+      glob: "*.go"
+      # Only issues new since HEAD; the first commit has no HEAD, so lint all.
+      run: |
+        GL=$(command -v golangci-lint || echo "$(go env GOPATH)/bin/golangci-lint")
+        if git rev-parse --verify --quiet HEAD >/dev/null; then
+          "$GL" run --new-from-rev=HEAD ./...
+        else
+          "$GL" run ./...
+        fi
+
+    - name: yamlfmt
+      glob:
+        - "*.yaml"
+        - "*.yml"
+      # changie fragments are generated (see .yamlfmt.yaml).
+      exclude:
+        - ".changes/**"
+      run: go tool -modfile=tools.mod yamlfmt {staged_files}
+      stage_fixed: true
+
+    - name: go-mod-tidy
+      glob:
+        - "*.go"
+        - go.mod
+        - go.sum
+        - tools.mod
+        - tools.sum
+      run: go mod tidy -diff && go mod tidy -diff -modfile=tools.mod
+
+    - name: go-test
+      glob:
+        - "*.go"
+        - go.mod
+        - go.sum
+      run: go test -race ./...
+
+    - name: gitleaks
+      # Optional locally (CI always runs it); scans only the staged changes.
+      run: |
+        if command -v gitleaks >/dev/null; then
+          gitleaks git --pre-commit --staged --redact --no-banner
+        else
+          echo "gitleaks not installed, skipped (CI still runs it)"
+        fi
+
+commit-msg:
+  jobs:
+    - name: commitlint
+      # commitlint reads stdin before --message, so feed the file on stdin.
+      run: go tool -modfile=tools.mod commitlint lint < {1}
+
+pre-push:
+  jobs:
+    - name: govulncheck
+      run: go tool -modfile=tools.mod govulncheck ./...
+
+    - name: coverage
+      run: make cover-check
