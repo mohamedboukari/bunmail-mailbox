@@ -13,8 +13,8 @@ How bunmail-mailbox is built and how it fits next to BunMail. The full design ra
 | IMAP server | `internal/imapserver` | Thin adapter over `go-imap/v2`'s `imapserver`: protocol in, service calls out. No SQL, no business logic |
 | Users | `internal/users` | Accounts, argon2id passwords, app passwords, per-user BunMail sending keys |
 | Mailboxes | `internal/mailboxes` | Folders, SPECIAL-USE, UIDVALIDITY, UID allocation, flags |
-| Messages | `internal/messages` | Raw RFC 822 bytes (stored byte for byte), metadata, de-duplication |
-| Ingest | `internal/ingest` | BunMail `email.received` webhook: verify HMAC, fetch raw, store per recipient |
+| Messages | `internal/messages` | Metadata, de-duplication, and the blob store: raw RFC 822 bytes on disk named by sha256 (stored byte for byte, shared by every copy) |
+| Ingest | `internal/ingest` | BunMail `email.received` webhook and catch-up poll: verify HMAC, fetch raw, spam check (rspamd), store per envelope recipient |
 | Middleware | `internal/middleware` | Login throttling, request and session context |
 | Database | `internal/db`, `migrations/` | PostgreSQL pool, migration runner, SQL migrations |
 | Helpers | `internal/logx` | Address redaction, log context |
@@ -38,8 +38,11 @@ Ingest (internal/ingest: webhook -> raw fetch -> store per user)
 1. A message reaches BunMail on port 25 (MX). BunMail applies its STARTTLS, DNSBL and rate limit checks and stores the exact bytes (BunMail 0.14.0 or later).
 2. BunMail POSTs the HMAC-signed `email.received` webhook to bunmail-mailbox's internal URL.
 3. `ingest` verifies the signature and timestamp **before anything else**, then fetches `GET /api/v1/inbound/:id/raw` with the BunMail admin key.
-4. For each recipient address that belongs to a user, it stores the raw bytes once (`message_blobs`) and adds a `messages` row to that user's `INBOX`, keyed on the BunMail inbound id so a retried webhook never creates a second copy.
-5. Sessions selecting that mailbox are notified (IDLE).
+4. rspamd scores the message; likely spam goes to `Junk` instead of `INBOX` (if rspamd is down, `INBOX` and a warning).
+5. For each **envelope recipient** (RCPT TO, never the `To:` or `Cc:` headers) that belongs to a user, it writes the blob once (named by sha256) and adds a `messages` row to that user's mailbox, keyed on (user, BunMail inbound id) so a retried webhook never creates a second copy. Envelope recipients need [BunMail #506](https://github.com/mohamedboukari/bunmail/issues/506). Recipients without a mailbox are ignored and logged, or go to the optional catch-all user.
+6. Sessions selecting that mailbox are notified (IDLE).
+
+A periodic catch-up job lists BunMail's inbound mail and runs steps 3 to 6 for anything not stored yet, so mail sent while bunmail-mailbox was down longer than BunMail's webhook retries (about 81 minutes) still arrives.
 
 ### Reading
 
@@ -76,10 +79,13 @@ Repository tooling: `Makefile` (all gates, `make check`), `tools.mod` (pinned de
 | `users` | email address (unique), password hash (argon2id), status, created_at |
 | `app_passwords` | user_id, name, hash (argon2id), created_at, last_used_at, revoked_at |
 | `mailboxes` | user_id, name, SPECIAL-USE flag, UIDVALIDITY, next UID, highest MODSEQ |
-| `messages` | mailbox_id, UID, blob_id, BunMail inbound id (unique per user, de-duplication), size, internal date, flags, MODSEQ |
-| `message_blobs` | raw RFC 822 bytes (`bytea`, never decoded or normalised), sha256, size |
+| `messages` | mailbox_id, UID, blob_id, BunMail inbound id (nullable for APPENDed mail; unique per user when set), size, internal date, flags, MODSEQ |
+| `message_blobs` | sha256 (key), size, storage key. The bytes live in the blob store on disk, never decoded or normalised |
+| `ingest_state` | catch-up high-water mark (last BunMail `received_at` processed) |
 
 Every row a session can reach hangs off `users.id`, and every store query filters on it.
+
+The blob store is a directory on a volume (S3 can be added behind the same interface). A blob is written first (temp file, fsync, rename), then its row; a periodic sweep removes blobs no message points to. Backups cover the database and the blob directory.
 
 ## Ports
 
@@ -87,12 +93,14 @@ Every row a session can reach hangs off `users.id`, and every store query filter
 | --- | --- | --- |
 | 993 | bunmail-mailbox | IMAP over implicit TLS, the only port it publishes |
 | internal HTTP (planned) | bunmail-mailbox | `email.received` webhook, reachable from BunMail only, never published |
+| 11333 (internal) | rspamd | spam check called by `ingest`, never published |
 | 25 | BunMail | inbound mail from the internet; bunmail-mailbox never listens on 25 |
 | 465 / 587 | BunMail | SMTP submission from mail apps |
 
 ## Deployment
 
 - One static binary (`CGO_ENABLED=0`, `-trimpath`) in a distroless `static` image running as non-root (UID 65532), published to `ghcr.io/mohamedboukari/bunmail-mailbox` for linux/amd64 and linux/arm64 with build provenance attestations.
-- Runs next to BunMail with its own PostgreSQL database (or schema). Configuration comes from the environment only; see [.env.example](.env.example).
+- Runs next to BunMail with its own PostgreSQL database (or schema), a volume for the blob store and an rspamd container. Configuration comes from the environment only; see [.env.example](.env.example).
+- TLS: bunmail-mailbox reads the certificate and key files itself (the reverse proxy only does HTTP) and reloads them on renewal.
 - In BunMail: create an admin key for bunmail-mailbox and an `email.received` webhook pointing at its internal URL.
 - Releases are cut by tagging `vX.Y.Z` after the changie release PR; GoReleaser builds the archives and images (see `.claude/skills/release/SKILL.md`).

@@ -48,7 +48,9 @@ internet ── MX (port 25) ─────────────────
                                                                └──────────────────────────────┘
 ```
 
-- **Receiving:** BunMail stays the only mail server facing the internet. For each received email, BunMail fires `email.received`; the mailbox app verifies the signature, fetches the raw message (`/raw`), finds the owner by recipient address, and stores it in that person's `INBOX`.
+- **Receiving:** BunMail stays the only mail server facing the internet. For each received email, BunMail fires `email.received`; the mailbox app verifies the signature, fetches the raw message (`/raw`), and stores it in the `INBOX` of each **envelope recipient** (RCPT TO) that has a mailbox. Routing never uses the `To:` or `Cc:` headers: the sender writes them, and BCC, aliases and mailing lists only show up in the envelope. BunMail has to expose the envelope recipients first ([BunMail #506](https://github.com/mohamedboukari/bunmail/issues/506)).
+- **Catch-up:** a webhook can be missed (BunMail retries it 5 times over about 81 minutes, then gives up). A periodic job lists BunMail's inbound mail and ingests anything not stored yet, through the same de-duplicated path. BunMail keeps inbound mail until someone deletes it, so a missed webhook never loses mail ([BunMail #507](https://github.com/mohamedboukari/bunmail/issues/507) adds a `since` filter for this).
+- **Unknown recipients:** BunMail accepts any address on a known domain, so when the mailbox app sees a message it can no longer reject it (a bounce at that point would be backscatter). Mail for an address without a mailbox is ignored and logged; BunMail still keeps it. An optional catch-all user can receive it instead.
 - **Sending:** mail apps send through BunMail's SMTP submission. The mailbox app creates one BunMail API key per user (restricted to their address), so each person has their own sending credentials (see section 6).
 - **Reading:** mail apps talk IMAP to the mailbox app on port 993.
 
@@ -65,6 +67,8 @@ Domains that keep another provider for some addresses (split delivery) also work
 
 Recommendation: **Go + go-imap v2.**
 
+go-imap v2 is still in beta (`v2.0.0-beta.9` when this was written). We pin the exact version, review every bump by hand, and the spike judges its server side specifically before we build on it.
+
 ## 5. Data model (Postgres)
 
 | Table             | Holds                                                                                                                                                            |
@@ -72,13 +76,15 @@ Recommendation: **Go + go-imap v2.**
 | `users`         | email address, password hash (argon2id), status, created_at                                                                                                      |
 | `app_passwords` | per-device passwords (hashed), name, last used (mail apps cannot do 2FA)                                                                                         |
 | `mailboxes`     | per user: name (`INBOX`, `Sent`, `Drafts`, `Trash`, `Junk`, `Archive`, custom), SPECIAL-USE flag, UIDVALIDITY, next UID                              |
-| `messages`      | per mailbox: UID, BunMail inbound id (for de-duplication), size, internal date, flags (`\Seen`, `\Answered`, `\Flagged`, `\Deleted`, `\Draft`), MODSEQ |
-| `message_blobs` | the raw RFC 822 bytes (or a path in object storage), stored once                                                                                                 |
+| `messages`      | per mailbox: UID, blob id, BunMail inbound id (nullable: mail APPENDed to Sent or Drafts has none; unique per user when set), size, internal date, flags (`\Seen`, `\Answered`, `\Flagged`, `\Deleted`, `\Draft`), MODSEQ |
+| `message_blobs` | sha256 (the key), size, storage key; the bytes themselves live in the blob store                                                                               |
+| `ingest_state`  | the catch-up job's high-water mark (last BunMail `received_at` processed)                                                                                       |
 
 Notes:
 
-- **Raw bytes must be stored exactly.** BunMail stores inbound mail as the exact bytes received since v0.14.0 ([BunMail #493](https://github.com/mohamedboukari/bunmail/issues/493)), so `/raw` returns the original message. Requires BunMail 0.14.0 or later.
-- De-duplicate on the BunMail inbound id so a retried webhook never creates two copies.
+- **Raw bytes must be stored exactly.** BunMail stores inbound mail as the exact bytes received since v0.14.0 ([BunMail #493](https://github.com/mohamedboukari/bunmail/issues/493)), so `/raw` returns the original message. Requires BunMail 0.14.0 or later, and the release that exposes envelope recipients ([BunMail #506](https://github.com/mohamedboukari/bunmail/issues/506)).
+- **Blobs live outside Postgres:** files on disk named by their sha256, behind a small interface so S3 can be added later. Every copy of a message (COPY, MOVE, several recipients) points to the same blob, so bytes are never duplicated. The blob is written first (temp file, fsync, rename), then the row; a periodic sweep removes blobs no message points to. Backups cover the database and the blob directory.
+- De-duplicate on (user, BunMail inbound id) so a retried webhook or the catch-up never creates two copies.
 
 ## 6. Accounts, logins and sending credentials
 
@@ -88,29 +94,31 @@ Notes:
   1. **Simple (MVP):** at user creation, the mailbox app calls BunMail's API to create a key restricted to the user's address, and shows it once as the SMTP password. Two credentials per person (IMAP password, SMTP key).
   2. **Better (phase 2):** the mailbox app runs its own SMTP submission port, checks the user's password, and relays to BunMail with a service key. One password for everything, and the app can store a copy in `Sent` itself.
 
+Two credentials per person and manual server settings are fine for a pilot, but too much for a wider rollout: option 2 and client autoconfig (section 9) land before the mailbox goes beyond the pilot users.
+
 ## 7. IMAP features, by phase
 
 | Phase | Features                                                                                                                                        | Why                                                                       |
 | ----- | ----------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
-| MVP   | LOGIN over TLS (993), LIST, SELECT/EXAMINE, FETCH, UID commands, STORE flags, EXPUNGE, APPEND (Sent copies), **IDLE** (push), SPECIAL-USE | Enough for Apple Mail, Outlook and phone apps to read, send and keep Sent |
-| 2     | MOVE, UIDPLUS, SEARCH, CREATE/RENAME/DELETE folders, QUOTA                                                                                      | Folders, moving mail, finding mail                                        |
+| MVP   | LOGIN over TLS (993), LIST, SELECT/EXAMINE, FETCH, UID commands, STORE flags, EXPUNGE, APPEND (Sent copies), **COPY, MOVE, UIDPLUS**, **IDLE** (push), SPECIAL-USE | Enough for Apple Mail, Outlook and phone apps to read, send, keep Sent, archive and delete (clients archive and delete with COPY or MOVE) |
+| 2     | SEARCH, CREATE/RENAME/DELETE folders, QUOTA                                                                                                     | Folders, finding mail                                                     |
 | 3     | CONDSTORE/QRESYNC (fast sync), COMPRESS, NAMESPACE, ID                                                                                          | Faster sync on phones, fewer client quirks                                |
 
 Every phase is tested against Apple Mail (macOS, iOS), Outlook (Windows, macOS, mobile), Thunderbird and the Gmail phone app.
 
 ## 8. Security
 
-- TLS only: IMAP on **993** (implicit TLS), with the same certificate as the mail host (for example Let's Encrypt through the reverse proxy in front of BunMail).
+- TLS only: IMAP on **993** (implicit TLS), with the same certificate as the mail host. The reverse proxy in front of BunMail only does HTTP, so it cannot terminate IMAP: the mailbox app reads the certificate and key files itself and reloads them when they are renewed, without a restart.
 - Passwords hashed with argon2id; app passwords per device; lockout after repeated failed logins per IP and per account.
 - The webhook endpoint verifies BunMail's HMAC signature and timestamp, and only accepts calls from BunMail.
-- The BunMail admin key used by the mailbox app is stored as a secret, never in code or logs.
+- The BunMail admin key used by the mailbox app is stored as a secret, never in code or logs. It can read all inbound mail and create keys, which is more than the app needs; that is accepted for now and recorded as a residual risk in [THREAT_MODEL.md](../THREAT_MODEL.md). A narrower key type can come later in BunMail.
 - No logging of message content, subjects or passwords; addresses redacted.
 - Backups: encrypted daily database and blob backups.
-- Spam: BunMail does not filter inbound content today. A spam check (for example rspamd) is planned for phase 3; until then, inbound mail is only as filtered as BunMail's DNSBL and rate limits make it.
+- Spam: BunMail does not filter inbound content today, and pilot users are on real addresses, so the spam check comes **before the pilot**: the mailbox app sends each new message to an rspamd container and files likely spam into `Junk`. If rspamd is down, mail goes to `INBOX` and a warning is logged; the filter never loses mail.
 
 ## 9. Deployment
 
-- Runs as a Docker container next to BunMail, with its own Postgres database (or a separate schema).
+- Runs as a Docker container next to BunMail, with its own Postgres database (or a separate schema), a volume for the blob store, and an rspamd container for the spam check.
 - Publish and open port **993**.
 - In BunMail: create an admin key for the mailbox app, and a webhook on `email.received` pointing to the mailbox app's internal URL.
 - Users add the account in their mail app:
@@ -120,14 +128,16 @@ Every phase is tested against Apple Mail (macOS, iOS), Outlook (Windows, macOS, 
 | Incoming (IMAP) | `mail.example.com`, port 993, SSL/TLS, email address + app password                            |
 | Outgoing (SMTP) | `mail.example.com`, port 465, SSL/TLS, username `apikey`, password = their sending key (MVP) |
 
+Before a wider rollout, client autoconfig (Thunderbird autoconfig, an Apple configuration profile, SRV records, and whatever current Outlook still reads) replaces this table for most users.
+
 ## 10. Milestones
 
 | # | Milestone         | Content                                                                                                   | Estimate     |
 | - | ----------------- | --------------------------------------------------------------------------------------------------------- | ------------ |
 | 0 | Decisions + spike | Confirm Go + go-imap v2 and the data model; a spike that serves one mailbox to Apple Mail | 1 week       |
-| 1 | Ingest            | Webhook receiver, raw fetch, store per user, de-duplication                                               | 1 week       |
-| 2 | IMAP MVP          | Section 7 MVP list, users and app passwords, per-user sending keys                                        | 2 weeks      |
-| 3 | Pilot             | A few real users on real mail apps; fix client quirks                                                     | 1 to 2 weeks |
-| 4 | Hardening         | Folders, search, quotas, backups, monitoring, phase 2 SMTP relay, spam check                              | 2+ weeks     |
+| 1 | Ingest            | Webhook receiver, raw fetch, routing by envelope recipient, store per user, de-duplication, catch-up poll | 1 to 2 weeks |
+| 2 | IMAP MVP          | Section 7 MVP list, users and app passwords, per-user sending keys, spam check (rspamd)                   | 3 weeks      |
+| 3 | Pilot             | A few real users on real mail apps; fix client quirks (Outlook alone can take a week)                    | 2 weeks      |
+| 4 | Hardening         | Own SMTP submission port and client autoconfig (before a wider rollout), folders, search, quotas, backups, monitoring | 2+ weeks     |
 
-Rough total to a usable pilot: **4 to 6 weeks** with one person part time; less with two.
+Rough total to a usable pilot: **6 to 8 weeks** with one person part time; less with two.

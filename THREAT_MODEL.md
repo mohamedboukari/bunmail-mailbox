@@ -40,12 +40,16 @@ What bunmail-mailbox protects, from whom, and how. Update this file in the same 
 | T8 | **Log leaks** (passwords, keys, subjects, bodies or full addresses in logs) | `log/slog` JSON only; never log secrets or content; addresses through `logx.RedactEmail`; config errors name the variable, never the value | Redaction and config rule in place |
 | T9 | **Secret exposure from code or images** | Secrets only from the environment; `.env` and keys gitignored; gitleaks in pre-commit and CI; distroless non-root image with no shell | In place |
 | T10 | **Supply chain** (malicious dependency, action or base image) | No new dependency without approval; govulncheck in CI and pre-push; actions pinned by SHA; Dependabot with a 7 day cooldown; zizmor and CodeQL in CI; base image pinned by digest; signed build provenance on every release | In place |
-| T11 | **Abuse of the BunMail admin key** if the service is compromised | Key held only in the environment, never logged; per-user sending keys restricted to one address; the service never listens on port 25 | Partly planned |
+| T11 | **Abuse of the BunMail admin key** if the service is compromised | Key held only in the environment, never logged; per-user sending keys restricted to one address; the service never listens on port 25. The key's breadth itself is a residual risk (below) | Partly planned |
+| T12 | **Misrouting through forged headers** (a sender writes another user's address in `To:` or `Cc:` to land in their mailbox, or a BCC recipient never gets the mail) | Route only by the envelope recipients BunMail accepted (RCPT TO), never by headers; needs BunMail #506; tests with a forged `To:` and a BCC recipient | Planned (M1) |
+| T13 | **Lost mail when the webhook is missed** (service down longer than BunMail's retries) | Periodic catch-up against BunMail's inbound list through the same de-duplicated ingest path; BunMail keeps inbound mail until deleted | Planned (M1) |
+| T14 | **Spam and phishing reaching pilot users** | rspamd scores every new message before the pilot and files likely spam into `Junk`; a failed check delivers to `INBOX` and logs a warning | Planned (M2) |
 
 ## Residual risks
 
-- **No content spam filtering.** BunMail does not filter inbound content today; mail is only as filtered as its DNSBL and rate limits make it. A spam check (for example rspamd) is planned for phase 3.
-- **Mail is stored unencrypted at rest** in PostgreSQL. Disk or database backup theft exposes it; operators should encrypt volumes and backups.
+- **The BunMail admin key is broader than the service needs.** It can read every inbound message in BunMail and create keys, while the service only needs to read mail for its own users and create restricted sending keys. Accepted for now; a narrower key type would have to come from BunMail.
+- **Spam filtering is only as good as rspamd's default rules** until learning from users' `Junk` moves is added, and there is none at all before M2.
+- **Mail is stored unencrypted at rest** in PostgreSQL and the blob directory. Disk or backup theft exposes it; operators should encrypt volumes and backups.
 - **Two credentials per user in the MVP** (app password for IMAP, BunMail key for SMTP). A leaked sending key is limited to the user's own address but must be revoked in BunMail separately.
 - **The operator is trusted.** Anyone with host or database access reads all mail; there is no end-to-end encryption.
 - **Lockout can be used to annoy a known user** (account lockout as a denial of service). Lockout is time-bound and app passwords are per device to limit the impact.

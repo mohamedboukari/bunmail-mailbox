@@ -13,7 +13,7 @@ Guidance for AI coding assistants (Claude Code and others) working in this repos
 
 `bunmail-mailbox` gives every address on a domain its own private mailbox, served over IMAP so any mail app can use it. It builds on [BunMail](https://github.com/mohamedboukari/bunmail), which stays the only mail server facing the internet.
 
-- **Receiving:** BunMail fires the HMAC-signed `email.received` webhook; this service verifies it, fetches the original message with `GET /api/v1/inbound/:id/raw`, finds the owner by recipient address and stores it in their `INBOX`.
+- **Receiving:** BunMail fires the HMAC-signed `email.received` webhook; this service verifies it, fetches the original message with `GET /api/v1/inbound/:id/raw`, and stores it in the `INBOX` of each envelope recipient (RCPT TO) that has a mailbox. A periodic catch-up picks up anything a missed webhook left behind.
 - **Reading:** mail apps connect over IMAP on port 993 (implicit TLS).
 - **Sending:** mail apps send through BunMail's SMTP submission (port 465); this service creates one BunMail API key per user, restricted to their address.
 
@@ -141,6 +141,7 @@ This service stores private mail and passwords. Treat every change as security-s
 - Passwords and app passwords hashed with argon2id; compare in constant time; lock out after repeated failures per IP and per account.
 - The webhook endpoint verifies BunMail's HMAC signature and timestamp before doing anything else.
 - **Store raw messages byte for byte.** Never decode, re-encode or normalise the stored message.
+- **Route by envelope recipients only** (RCPT TO as BunMail accepted them), never by the `To:` or `Cc:` headers: the sender writes those.
 - Every query is scoped to the authenticated user: a session can never reach another user's mailbox. Tests must try and fail.
 - Secrets (the BunMail admin key, database URL) come from the environment, never from code, logs or errors.
 
