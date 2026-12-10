@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 )
 
 // mapLookup turns a map into a LookupFunc, so tests never read or change the
@@ -18,10 +19,15 @@ func mapLookup(env map[string]string) LookupFunc {
 // validEnv returns a minimal environment that loads without error.
 func validEnv() map[string]string {
 	return map[string]string{
-		envIMAPTLSCertFile: "/certs/fullchain.pem",
-		envIMAPTLSKeyFile:  "/certs/privkey.pem",
+		envIMAPTLSCertFile:   "/certs/fullchain.pem",
+		envIMAPTLSKeyFile:    "/certs/privkey.pem",
+		envWebhookSigningKey: testWebhookSecret,
 	}
 }
+
+// testWebhookSecret is long enough to pass the length check and plainly not
+// a real secret.
+const testWebhookSecret = "test-webhook-secret-not-a-real-one-0000"
 
 func TestLoad(t *testing.T) {
 	t.Parallel()
@@ -77,14 +83,51 @@ func TestLoad(t *testing.T) {
 			wantKeys: []string{envIMAPListenAddr},
 		},
 		{
+			name:     "missing webhook secret",
+			edit:     func(env map[string]string) { delete(env, envWebhookSigningKey) },
+			wantErr:  []error{ErrMissing},
+			wantKeys: []string{envWebhookSigningKey},
+		},
+		{
+			name:     "short webhook secret",
+			edit:     func(env map[string]string) { env[envWebhookSigningKey] = "too-short" },
+			wantErr:  []error{ErrInvalid},
+			wantKeys: []string{envWebhookSigningKey},
+		},
+		{
+			name:     "webhook listen address without port",
+			edit:     func(env map[string]string) { env[envWebhookListenAddr] = "localhost" },
+			wantErr:  []error{ErrInvalid},
+			wantKeys: []string{envWebhookListenAddr},
+		},
+		{
+			name:     "webhook tolerance below the minimum",
+			edit:     func(env map[string]string) { env[envWebhookToleranceSeconds] = "5" },
+			wantErr:  []error{ErrInvalid},
+			wantKeys: []string{envWebhookToleranceSeconds},
+		},
+		{
+			name:     "webhook tolerance above the maximum",
+			edit:     func(env map[string]string) { env[envWebhookToleranceSeconds] = "3600" },
+			wantErr:  []error{ErrInvalid},
+			wantKeys: []string{envWebhookToleranceSeconds},
+		},
+		{
+			name:     "webhook tolerance not a number",
+			edit:     func(env map[string]string) { env[envWebhookToleranceSeconds] = "five" },
+			wantErr:  []error{ErrInvalid},
+			wantKeys: []string{envWebhookToleranceSeconds},
+		},
+		{
 			name: "every problem is reported at once",
 			edit: func(env map[string]string) {
 				env[envIMAPListenAddr] = ":0"
 				delete(env, envIMAPTLSCertFile)
 				delete(env, envIMAPTLSKeyFile)
+				delete(env, envWebhookSigningKey)
 			},
 			wantErr:  []error{ErrInvalid, ErrMissing},
-			wantKeys: []string{envIMAPListenAddr, envIMAPTLSCertFile, envIMAPTLSKeyFile},
+			wantKeys: []string{envIMAPListenAddr, envIMAPTLSCertFile, envIMAPTLSKeyFile, envWebhookSigningKey},
 		},
 	}
 
@@ -123,6 +166,62 @@ func TestLoad(t *testing.T) {
 				t.Errorf("Load() config = %+v, want zero value on error", got)
 			}
 		})
+	}
+}
+
+func TestLoadIngest(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		edit func(env map[string]string)
+		want Ingest
+	}{
+		{
+			name: "defaults",
+			edit: func(map[string]string) {},
+			want: Ingest{WebhookListenAddr: ":8080", WebhookSecret: testWebhookSecret, WebhookTolerance: 5 * time.Minute},
+		},
+		{
+			name: "custom address and tolerance",
+			edit: func(env map[string]string) {
+				env[envWebhookListenAddr] = "127.0.0.1:9000"
+				env[envWebhookToleranceSeconds] = " 60 "
+			},
+			want: Ingest{WebhookListenAddr: "127.0.0.1:9000", WebhookSecret: testWebhookSecret, WebhookTolerance: time.Minute},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			env := validEnv()
+			tt.edit(env)
+
+			got, err := Load(mapLookup(env))
+			if err != nil {
+				t.Fatalf("Load() error = %v, want nil", err)
+			}
+			if got.Ingest != tt.want {
+				t.Errorf("Load().Ingest = %+v, want %+v", got.Ingest, tt.want)
+			}
+		})
+	}
+}
+
+func TestShortSecretIsNotEchoed(t *testing.T) {
+	t.Parallel()
+
+	env := validEnv()
+	env[envWebhookSigningKey] = "short-but-secret"
+
+	_, err := Load(mapLookup(env))
+	if err == nil {
+		t.Fatal("Load() error = nil, want a length error")
+	}
+	if strings.Contains(err.Error(), "short-but-secret") {
+		t.Errorf("Load() error = %q leaks the secret", err)
 	}
 }
 

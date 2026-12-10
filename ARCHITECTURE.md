@@ -2,7 +2,7 @@
 
 How bunmail-mailbox is built and how it fits next to BunMail. The full design rationale, IMAP feature phases and milestones are in [docs/plan.md](docs/plan.md); this file describes the structure the code follows.
 
-> **Status:** scaffolding. `cmd/mailboxd`, `internal/config` and `internal/logx` exist; every other package below is planned and lands with its milestone.
+> **Status:** scaffolding. `cmd/mailboxd`, `internal/config`, `internal/logx` and the webhook receiver of `internal/ingest` (not yet wired into `cmd/mailboxd`) exist; every other package below is planned and lands with its milestone.
 
 ## Components
 
@@ -37,12 +37,26 @@ Ingest (internal/ingest: webhook -> raw fetch -> store per user)
 
 1. A message reaches BunMail on port 25 (MX). BunMail applies its STARTTLS, DNSBL and rate limit checks and stores the exact bytes (BunMail 0.14.0 or later).
 2. BunMail POSTs the HMAC-signed `email.received` webhook to bunmail-mailbox's internal URL.
-3. `ingest` verifies the signature and timestamp **before anything else**, then fetches `GET /api/v1/inbound/:id/raw` with the BunMail admin key.
+3. `ingest` verifies the signature and timestamp **before anything else** (see "Webhook receiver" below), answers BunMail at once and queues the inbound email id; a worker then fetches `GET /api/v1/inbound/:id/raw` with the BunMail admin key.
 4. rspamd scores the message; likely spam goes to `Junk` instead of `INBOX` (if rspamd is down, `INBOX` and a warning).
 5. For each **envelope recipient** (RCPT TO, never the `To:` or `Cc:` headers) that belongs to a user, it writes the blob once (named by sha256) and adds a `messages` row to that user's mailbox, keyed on (user, BunMail inbound id) so a retried webhook never creates a second copy. Envelope recipients need [BunMail #506](https://github.com/mohamedboukari/bunmail/issues/506). Recipients without a mailbox are ignored and logged, or go to the optional catch-all user.
 6. Sessions selecting that mailbox are notified (IDLE).
 
 A periodic catch-up job lists BunMail's inbound mail and runs steps 3 to 6 for anything not stored yet, so mail sent while bunmail-mailbox was down longer than BunMail's webhook retries (about 81 minutes) still arrives.
+
+### Webhook receiver
+
+`internal/ingest/handler.go` is the only HTTP endpoint. It checks a request in order of cost and trust, and stops at the first failure:
+
+1. `POST` only (`405` otherwise).
+2. `X-BunMail-Signature` and `X-BunMail-Timestamp` present, and the timestamp within `WEBHOOK_TOLERANCE_SECONDS` of the local clock in either direction (`401`). No body byte is read before this.
+3. Body read with a 64 KiB cap (`413`).
+4. Signature: hex HMAC-SHA256 over `<timestamp>.<raw body>` with `BUNMAIL_WEBHOOK_SECRET`, compared in constant time (`401`).
+5. Replay: a signature that was already accepted is refused (`401`). Accepted signatures are remembered in memory until their timestamp leaves the window. BunMail signs every retry again with a fresh timestamp, so a real retry is a new request and passes; storing the same message twice is prevented by the database (see "Data model").
+6. Only now the JSON is parsed. Events other than `email.received` get `204` and are ignored; a missing or malformed `inboundEmailId` gets `400`.
+7. The id goes to the ingest queue and the answer is `202`. A full queue answers `503`, and BunMail retries.
+
+A refused request gets a bare status code. The reason is logged at `warn` with the remote address, and never the secret, the signature, a header value or anything from the body.
 
 ### Reading
 

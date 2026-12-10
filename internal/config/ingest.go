@@ -1,0 +1,74 @@
+package config
+
+import (
+	"errors"
+	"fmt"
+	"time"
+)
+
+// Environment variables read by loadIngest.
+const (
+	envWebhookListenAddr       = "WEBHOOK_LISTEN_ADDR"
+	envWebhookSigningKey       = "BUNMAIL_WEBHOOK_SECRET"
+	envWebhookToleranceSeconds = "WEBHOOK_TOLERANCE_SECONDS"
+)
+
+// Defaults and bounds of the ingest section.
+const (
+	// defaultWebhookListenAddr is every interface, because BunMail reaches
+	// the receiver from another container. The port is never published.
+	defaultWebhookListenAddr = ":8080"
+	// BunMail generates 64 hex characters. A shorter value is almost surely a
+	// placeholder or a truncated paste.
+	minWebhookSecretLength = 32
+	// The window BunMail's own documentation recommends.
+	defaultWebhookToleranceSeconds = 300
+	minWebhookToleranceSeconds     = 30
+	maxWebhookToleranceSeconds     = 900
+)
+
+// Ingest holds the settings of the BunMail webhook receiver.
+type Ingest struct {
+	// WebhookListenAddr is the host:port the webhook receiver binds to.
+	WebhookListenAddr string
+	// WebhookSecret is the signing secret BunMail showed once when the
+	// webhook was created. It is a secret: never log it.
+	WebhookSecret string
+	// WebhookTolerance is how far a delivery's timestamp may be from the
+	// local clock, in either direction.
+	WebhookTolerance time.Duration
+}
+
+// loadIngest reads the ingest section and reports every problem at once.
+func loadIngest(lookup LookupFunc) (Ingest, error) {
+	var errs []error
+
+	addr := optionalEnv(lookup, envWebhookListenAddr, defaultWebhookListenAddr)
+	if err := validateListenAddr(envWebhookListenAddr, addr); err != nil {
+		errs = append(errs, err)
+	}
+
+	secret, err := requiredEnv(lookup, envWebhookSigningKey)
+	if err != nil {
+		errs = append(errs, err)
+	} else if len(secret) < minWebhookSecretLength {
+		errs = append(errs, fmt.Errorf("%s: must be at least %d characters: %w", envWebhookSigningKey, minWebhookSecretLength, ErrInvalid))
+	}
+
+	tolerance := defaultWebhookToleranceSeconds
+	if raw := optionalEnv(lookup, envWebhookToleranceSeconds, ""); raw != "" {
+		tolerance, err = parseInt(envWebhookToleranceSeconds, raw, minWebhookToleranceSeconds, maxWebhookToleranceSeconds)
+		if err != nil {
+			errs = append(errs, err)
+		}
+	}
+
+	if len(errs) > 0 {
+		return Ingest{}, errors.Join(errs...)
+	}
+	return Ingest{
+		WebhookListenAddr: addr,
+		WebhookSecret:     secret,
+		WebhookTolerance:  time.Duration(tolerance) * time.Second,
+	}, nil
+}
