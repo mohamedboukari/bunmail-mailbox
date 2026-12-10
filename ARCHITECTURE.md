@@ -2,7 +2,7 @@
 
 How bunmail-mailbox is built and how it fits next to BunMail. The full design rationale, IMAP feature phases and milestones are in [docs/plan.md](docs/plan.md); this file describes the structure the code follows.
 
-> **Status:** scaffolding. `cmd/mailboxd`, `internal/config` and `internal/logx` exist; every other package below is planned and lands with its milestone.
+> **Status:** scaffolding. `cmd/mailboxd`, `internal/config`, `internal/db`, `internal/logx` and the (still empty) `migrations/` exist; every other package below is planned and lands with its milestone.
 
 ## Components
 
@@ -16,7 +16,7 @@ How bunmail-mailbox is built and how it fits next to BunMail. The full design ra
 | Messages | `internal/messages` | Metadata, de-duplication, and the blob store: raw RFC 822 bytes on disk named by sha256 (stored byte for byte, shared by every copy) |
 | Ingest | `internal/ingest` | BunMail `email.received` webhook and catch-up poll: verify HMAC, fetch raw, spam check (rspamd), store per envelope recipient |
 | Middleware | `internal/middleware` | Login throttling, request and session context |
-| Database | `internal/db`, `migrations/` | PostgreSQL pool, migration runner, SQL migrations |
+| Database | `internal/db`, `migrations/` | PostgreSQL pool (`pgx` v5), migration runner, SQL migrations embedded in the binary |
 | Helpers | `internal/logx` | Address redaction, log context |
 
 Rules that keep the layers honest (see CLAUDE.md): only `store.go` files run SQL; a feature reaches another feature only through its service; the IMAP adapter and HTTP handlers stay thin.
@@ -66,11 +66,20 @@ internal/
   imapserver/  server.go, session.go, ...
   middleware/  throttle.go, context.go
   logx/        redact.go, context.go
-migrations/                     SQL migrations
-docs/                           plan and module docs
+migrations/                     SQL migrations (NNNN_name.sql) and migrations.go, which embeds them
+docs/                           plan, decisions (docs/decisions/) and module docs
 ```
 
 Repository tooling: `Makefile` (all gates, `make check`), `tools.mod` (pinned dev tools run with `go tool -modfile=tools.mod`), `lefthook.yml` (git hooks), `.golangci.yml`, `.yamlfmt.yaml`, `.commitlint.yaml`, `.changie.yaml` and `.changes/` (changelog fragments), `.testcoverage.yml`, `.goreleaser.yaml` and `Dockerfile` (release), `.github/workflows/` (CI, security, CodeQL, release).
+
+## Database and migrations
+
+The decisions and the rejected options are in [docs/decisions/0001-postgres-driver-and-migrations.md](docs/decisions/0001-postgres-driver-and-migrations.md).
+
+- **Driver:** `jackc/pgx` v5 through its own pool (`pgxpool`), opened from `DATABASE_URL` and pinged at startup.
+- **Migrations:** SQL files named `NNNN_name.sql` in `migrations/`, embedded in the binary and applied at startup by `internal/db`, before anything listens. Forward only, in number order, each file in one transaction with its row in `schema_migrations` (version, name, applied_at).
+- **Lock:** the run holds a PostgreSQL session advisory lock, so instances that start together never migrate twice: one migrates, the others wait and find nothing to do.
+- **Refusing to boot:** a failed file, a database that has a migration the binary does not know (an older binary on a newer schema), or a pending file numbered below an applied one all stop the start.
 
 ## Data model (PostgreSQL, planned)
 

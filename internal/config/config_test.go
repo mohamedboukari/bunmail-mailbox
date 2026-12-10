@@ -20,6 +20,7 @@ func validEnv() map[string]string {
 	return map[string]string{
 		envIMAPTLSCertFile: "/certs/fullchain.pem",
 		envIMAPTLSKeyFile:  "/certs/privkey.pem",
+		envDatabaseURL:     "postgres://mailbox:pw@localhost:5432/mailbox",
 	}
 }
 
@@ -77,14 +78,39 @@ func TestLoad(t *testing.T) {
 			wantKeys: []string{envIMAPListenAddr},
 		},
 		{
+			name:     "missing database url",
+			edit:     func(env map[string]string) { delete(env, envDatabaseURL) },
+			wantErr:  []error{ErrMissing},
+			wantKeys: []string{envDatabaseURL},
+		},
+		{
+			name:     "database url with another scheme",
+			edit:     func(env map[string]string) { env[envDatabaseURL] = "mysql://mailbox:pw@localhost/mailbox" },
+			wantErr:  []error{ErrInvalid},
+			wantKeys: []string{envDatabaseURL},
+		},
+		{
+			name:     "database url in keyword form",
+			edit:     func(env map[string]string) { env[envDatabaseURL] = "host=localhost user=mailbox" },
+			wantErr:  []error{ErrInvalid},
+			wantKeys: []string{envDatabaseURL},
+		},
+		{
+			name:     "database url that does not parse",
+			edit:     func(env map[string]string) { env[envDatabaseURL] = "postgres://mailbox:pw@local host/%zz" },
+			wantErr:  []error{ErrInvalid},
+			wantKeys: []string{envDatabaseURL},
+		},
+		{
 			name: "every problem is reported at once",
 			edit: func(env map[string]string) {
 				env[envIMAPListenAddr] = ":0"
 				delete(env, envIMAPTLSCertFile)
 				delete(env, envIMAPTLSKeyFile)
+				delete(env, envDatabaseURL)
 			},
 			wantErr:  []error{ErrInvalid, ErrMissing},
-			wantKeys: []string{envIMAPListenAddr, envIMAPTLSCertFile, envIMAPTLSKeyFile},
+			wantKeys: []string{envIMAPListenAddr, envIMAPTLSCertFile, envIMAPTLSKeyFile, envDatabaseURL},
 		},
 	}
 
@@ -102,6 +128,9 @@ func TestLoad(t *testing.T) {
 				}
 				if got.IMAP != tt.want {
 					t.Errorf("Load().IMAP = %+v, want %+v", got.IMAP, tt.want)
+				}
+				if got.Database.URL != env[envDatabaseURL] {
+					t.Errorf("Load().Database.URL does not match %s", envDatabaseURL)
 				}
 				return
 			}
@@ -130,15 +159,32 @@ func TestErrorsNeverContainValues(t *testing.T) {
 	t.Parallel()
 
 	const secret = "s3cret-value-that-must-not-leak"
-	env := validEnv()
-	env[envIMAPListenAddr] = secret
 
-	_, err := Load(mapLookup(env))
-	if err == nil {
-		t.Fatal("Load() error = nil, want an invalid address error")
+	tests := []struct {
+		name  string
+		key   string
+		value string
+	}{
+		{name: "listen address", key: envIMAPListenAddr, value: secret},
+		{name: "database url with a bad scheme", key: envDatabaseURL, value: "mysql://mailbox:" + secret + "@localhost/mailbox"},
+		{name: "database url that does not parse", key: envDatabaseURL, value: "postgres://mailbox:" + secret + "@local host/%zz"},
 	}
-	if strings.Contains(err.Error(), secret) {
-		t.Errorf("Load() error = %q leaks the raw value", err)
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			env := validEnv()
+			env[tt.key] = tt.value
+
+			_, err := Load(mapLookup(env))
+			if err == nil {
+				t.Fatal("Load() error = nil, want an invalid value error")
+			}
+			if strings.Contains(err.Error(), secret) {
+				t.Errorf("Load() error = %q leaks the raw value", err)
+			}
+		})
 	}
 }
 
