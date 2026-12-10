@@ -12,6 +12,10 @@ func TestRun(t *testing.T) {
 	validEnv := map[string]string{
 		"IMAP_TLS_CERT_FILE": "/certs/fullchain.pem",
 		"IMAP_TLS_KEY_FILE":  "/certs/privkey.pem",
+		// Nothing listens on port 1, so the connection is refused at once and
+		// the test never leaves localhost. The path with a live database is
+		// covered by the integration tests in internal/db.
+		"DATABASE_URL": "postgres://mailbox:pw@127.0.0.1:1/mailbox?sslmode=disable",
 	}
 
 	tests := []struct {
@@ -23,7 +27,7 @@ func TestRun(t *testing.T) {
 	}{
 		{name: "version flag", args: []string{"-version"}, wantCode: 0, wantStdout: "dev\n"},
 		{name: "unknown flag", args: []string{"-nope"}, wantCode: 2},
-		{name: "valid config starts", env: validEnv, wantCode: 0, wantStdout: `"msg":"mailboxd starting"`},
+		{name: "unreachable database fails", env: validEnv, wantCode: 1, wantStdout: `"msg":"database unavailable"`},
 		{name: "invalid config fails", env: map[string]string{}, wantCode: 1, wantStdout: `"msg":"invalid configuration"`},
 	}
 

@@ -4,6 +4,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 )
 
@@ -11,15 +12,20 @@ import (
 type Config struct {
 	// IMAP holds the IMAP listener settings.
 	IMAP IMAP
+	// Database holds the PostgreSQL settings.
+	Database Database
 }
 
-// Load builds the Config from lookup (os.LookupEnv in production). Each
-// section joins its own errors, so a single run lists everything to fix;
-// errors.Is with ErrMissing or ErrInvalid still matches through the wrap.
+// Load builds the Config from lookup (os.LookupEnv in production). Every
+// section is loaded and the errors are joined, so a single run lists
+// everything to fix; errors.Is with ErrMissing or ErrInvalid still matches
+// through the wrap.
 func Load(lookup LookupFunc) (Config, error) {
-	imap, err := loadIMAP(lookup)
-	if err != nil {
+	imap, imapErr := loadIMAP(lookup)
+	database, databaseErr := loadDatabase(lookup)
+
+	if err := errors.Join(imapErr, databaseErr); err != nil {
 		return Config{}, fmt.Errorf("load config: %w", err)
 	}
-	return Config{IMAP: imap}, nil
+	return Config{IMAP: imap, Database: database}, nil
 }
