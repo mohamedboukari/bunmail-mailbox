@@ -12,6 +12,8 @@ func TestRun(t *testing.T) {
 	validEnv := map[string]string{
 		"IMAP_TLS_CERT_FILE": "/certs/fullchain.pem",
 		"IMAP_TLS_KEY_FILE":  "/certs/privkey.pem",
+		// Long enough for the length check, and plainly not a real secret.
+		"BUNMAIL_WEBHOOK_SECRET": "test-webhook-secret-not-a-real-one-0000",
 	}
 
 	tests := []struct {
