@@ -12,6 +12,8 @@ tool (
 	golang.org/x/vuln/cmd/govulncheck
 )
 
+require github.com/emersion/go-imap/v2 v2.0.0-beta.9
+
 require (
 	al.essio.dev/pkg/shellescape v1.6.1 // indirect
 	charm.land/bubbles/v2 v2.0.0 // indirect
@@ -64,6 +66,8 @@ require (
 	github.com/cqroot/prompt v0.9.4 // indirect
 	github.com/creack/pty v1.1.24 // indirect
 	github.com/dustin/go-humanize v1.0.1 // indirect
+	github.com/emersion/go-message v0.18.2 // indirect
+	github.com/emersion/go-sasl v0.0.0-20241020182733-b788ff22d5a6 // indirect
 	github.com/evilmartians/lefthook/v2 v2.3.1 // indirect
 	github.com/fatih/color v1.18.0 // indirect
 	github.com/gabriel-vasile/mimetype v1.4.16 // indirect
