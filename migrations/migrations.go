@@ -9,10 +9,7 @@ package migrations
 
 import "embed"
 
-// Files holds every file in this directory. The pattern is "*" and not
-// "*.sql" because go:embed fails to compile when a pattern matches nothing,
-// and the first SQL file only arrives with the data model (issue #3). The
-// runner reads the .sql files and ignores the rest.
+// Files holds the SQL migrations in this directory.
 //
-//go:embed *
+//go:embed *.sql
 var Files embed.FS
