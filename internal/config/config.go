@@ -14,6 +14,8 @@ type Config struct {
 	IMAP IMAP
 	// Database holds the PostgreSQL settings.
 	Database Database
+	// Ingest holds the settings of the BunMail webhook receiver.
+	Ingest Ingest
 }
 
 // Load builds the Config from lookup (os.LookupEnv in production). Every
@@ -23,9 +25,10 @@ type Config struct {
 func Load(lookup LookupFunc) (Config, error) {
 	imap, imapErr := loadIMAP(lookup)
 	database, databaseErr := loadDatabase(lookup)
+	ingest, ingestErr := loadIngest(lookup)
 
-	if err := errors.Join(imapErr, databaseErr); err != nil {
+	if err := errors.Join(imapErr, databaseErr, ingestErr); err != nil {
 		return Config{}, fmt.Errorf("load config: %w", err)
 	}
-	return Config{IMAP: imap, Database: database}, nil
+	return Config{IMAP: imap, Database: database, Ingest: ingest}, nil
 }

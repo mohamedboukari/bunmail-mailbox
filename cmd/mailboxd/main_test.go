@@ -16,6 +16,8 @@ func TestRun(t *testing.T) {
 		// the test never leaves localhost. The path with a live database is
 		// covered by the integration tests in internal/db.
 		"DATABASE_URL": "postgres://mailbox:pw@127.0.0.1:1/mailbox?sslmode=disable",
+		// Long enough for the length check, and plainly not a real secret.
+		"BUNMAIL_WEBHOOK_SECRET": "test-webhook-secret-not-a-real-one-0000",
 	}
 
 	tests := []struct {
