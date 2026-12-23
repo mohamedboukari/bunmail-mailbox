@@ -1,6 +1,6 @@
 module github.com/mohamedboukari/bunmail-mailbox
 
-go 1.27.4
+go 1.27.5
 
 tool (
 	github.com/conventionalcommit/commitlint

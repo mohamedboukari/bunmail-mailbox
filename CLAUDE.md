@@ -31,7 +31,7 @@ The full design, data model, IMAP feature phases and milestones are in `docs/pla
 
 ## Development commands
 
-Go is pinned in `go.mod` (`go 1.27`, `toolchain go1.27.4`; `GOTOOLCHAIN=auto` downloads it). Dev tools are pinned in a separate `tools.mod` and run with `go tool -modfile=tools.mod <tool>`, so they never touch the server module; golangci-lint is a binary installed by `make tools`.
+Go is pinned in `go.mod` (`go 1.27`, `toolchain go1.27.5`; `GOTOOLCHAIN=auto` downloads it). Dev tools are pinned in a separate `tools.mod` and run with `go tool -modfile=tools.mod <tool>`, so they never touch the server module; golangci-lint is a binary installed by `make tools`.
 
 ```bash
 make tools                     # once: pinned golangci-lint binary + tools.mod downloads
