@@ -121,7 +121,7 @@ Every phase is tested against Apple Mail (macOS, iOS), Outlook (Windows, macOS, 
 
 - Runs as a Docker container next to BunMail, with its own Postgres database (or a separate schema), a volume for the blob store, and an rspamd container for the spam check.
 - Publish and open port **993**.
-- In BunMail: create an admin key for the mailbox app, and a webhook on `email.received` pointing to the mailbox app's internal URL.
+- In BunMail: create an admin key for the mailbox app, and a webhook on `email.received` pointing to the mailbox app's internal URL. BunMail refuses webhook URLs on private addresses by default, so the mailbox app's host has to be listed there as a trusted internal host ([BunMail #538](https://github.com/mohamedboukari/bunmail/issues/538)); the port stays unpublished.
 - Users add the account in their mail app:
 
 | Setting         | Value                                                                                            |
