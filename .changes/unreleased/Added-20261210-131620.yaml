@@ -1,0 +1,5 @@
+kind: Added
+body: PostgreSQL connection (`DATABASE_URL`, required) through pgx v5, and a migration runner that applies the embedded SQL migrations at startup behind an advisory lock.
+time: 2026-12-10T13:16:20.225086915+01:00
+custom:
+    Issue: "2"

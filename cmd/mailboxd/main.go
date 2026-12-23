@@ -1,22 +1,34 @@
 // Command mailboxd serves personal IMAP mailboxes on top of BunMail.
 //
-// For now it only loads and validates the configuration, logs a startup line
-// and exits; the IMAP server and the ingest webhook are wired in later
-// milestones (see docs/plan.md).
+// For now it loads and validates the configuration, connects to PostgreSQL,
+// applies the pending migrations, logs a startup line and exits; the IMAP
+// server and the ingest webhook are wired in later milestones (see
+// docs/plan.md).
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"io"
 	"log/slog"
 	"os"
+	"os/signal"
+	"syscall"
+	"time"
 
 	"github.com/mohamedboukari/bunmail-mailbox/internal/config"
+	"github.com/mohamedboukari/bunmail-mailbox/internal/db"
+	"github.com/mohamedboukari/bunmail-mailbox/migrations"
 )
 
 // version is set at build time with -ldflags "-X main.version=...".
 var version = "dev"
+
+// dbConnectTimeout bounds the first connection and ping, so a wrong host
+// fails the boot instead of hanging it. Migrations are not bounded by it:
+// they may wait for another instance that holds the migration lock.
+const dbConnectTimeout = 30 * time.Second
 
 func main() {
 	os.Exit(run(os.Args[1:], os.LookupEnv, os.Stdout, os.Stderr))
@@ -50,7 +62,26 @@ func run(args []string, lookup config.LookupFunc, stdout, stderr io.Writer) int 
 		return 1
 	}
 
-	logger.Info("mailboxd starting",
+	// SIGINT and SIGTERM cancel the context, which also aborts a migration
+	// that is waiting for the lock or still running.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	connectCtx, cancel := context.WithTimeout(ctx, dbConnectTimeout)
+	pool, err := db.Open(connectCtx, cfg.Database.URL)
+	cancel()
+	if err != nil {
+		logger.ErrorContext(ctx, "database unavailable", "error", err)
+		return 1
+	}
+	defer pool.Close()
+
+	if err := db.Migrate(ctx, pool, migrations.Files, logger); err != nil {
+		logger.ErrorContext(ctx, "migrations failed", "error", err)
+		return 1
+	}
+
+	logger.InfoContext(ctx, "mailboxd starting",
 		"version", version,
 		"imap_listen_addr", cfg.IMAP.ListenAddr,
 	)

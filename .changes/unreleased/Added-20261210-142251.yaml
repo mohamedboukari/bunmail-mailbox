@@ -1,0 +1,5 @@
+kind: Added
+body: 'Receiver for the BunMail `email.received` webhook: HMAC signature, timestamp window, replay and body size checks (`BUNMAIL_WEBHOOK_SECRET` is now required).'
+time: 2026-12-10T14:22:51.703633275+01:00
+custom:
+    Issue: "4"

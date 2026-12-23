@@ -1,0 +1,5 @@
+kind: Added
+body: 'Initial database schema: users, app passwords, mailboxes, messages, message blobs and the ingest state.'
+time: 2026-12-10T13:43:02.684145496+01:00
+custom:
+    Issue: "3"

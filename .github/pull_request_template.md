@@ -9,7 +9,7 @@
 ## Environment
 
 - **OS:** <!-- e.g. macOS 15, Ubuntu 24.04, Windows 11 -->
-- **Go version:** <!-- e.g. 1.27.4 (run `go version`) -->
+- **Go version:** <!-- e.g. 1.27.5 (run `go version`) -->
 - **BunMail version:** <!-- e.g. 0.14.0 -->
 - **PostgreSQL version:** <!-- e.g. 16 -->
 - **Docker:** <!-- yes/no -->

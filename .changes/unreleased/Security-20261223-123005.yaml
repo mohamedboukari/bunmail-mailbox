@@ -1,0 +1,5 @@
+kind: Security
+body: Build with Go 1.27.5, which fixes two standard library vulnerabilities (GO-2026-7038 in `encoding/json`, GO-2026-7052 in `net/http`).
+time: 2026-12-23T12:30:05.983173+01:00
+custom:
+    Issue: "32"

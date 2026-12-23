@@ -2,7 +2,7 @@
 
 How bunmail-mailbox is built and how it fits next to BunMail. The full design rationale, IMAP feature phases and milestones are in [docs/plan.md](docs/plan.md); this file describes the structure the code follows.
 
-> **Status:** scaffolding. `cmd/mailboxd`, `internal/config` and `internal/logx` exist; every other package below is planned and lands with its milestone.
+> **Status:** scaffolding. `cmd/mailboxd`, `internal/config`, `internal/db`, `internal/logx`, `migrations/` (the initial schema) and the webhook receiver of `internal/ingest` (not yet wired into `cmd/mailboxd`) exist; every other package below is planned and lands with its milestone.
 
 ## Components
 
@@ -16,7 +16,7 @@ How bunmail-mailbox is built and how it fits next to BunMail. The full design ra
 | Messages | `internal/messages` | Metadata, de-duplication, and the blob store: raw RFC 822 bytes on disk named by sha256 (stored byte for byte, shared by every copy) |
 | Ingest | `internal/ingest` | BunMail `email.received` webhook and catch-up poll: verify HMAC, fetch raw, spam check (rspamd), store per envelope recipient |
 | Middleware | `internal/middleware` | Login throttling, request and session context |
-| Database | `internal/db`, `migrations/` | PostgreSQL pool, migration runner, SQL migrations |
+| Database | `internal/db`, `migrations/` | PostgreSQL pool (`pgx` v5), migration runner, SQL migrations embedded in the binary |
 | Helpers | `internal/logx` | Address redaction, log context |
 
 Rules that keep the layers honest (see CLAUDE.md): only `store.go` files run SQL; a feature reaches another feature only through its service; the IMAP adapter and HTTP handlers stay thin.
@@ -37,12 +37,26 @@ Ingest (internal/ingest: webhook -> raw fetch -> store per user)
 
 1. A message reaches BunMail on port 25 (MX). BunMail applies its STARTTLS, DNSBL and rate limit checks and stores the exact bytes (BunMail 0.14.0 or later).
 2. BunMail POSTs the HMAC-signed `email.received` webhook to bunmail-mailbox's internal URL.
-3. `ingest` verifies the signature and timestamp **before anything else**, then fetches `GET /api/v1/inbound/:id/raw` with the BunMail admin key.
+3. `ingest` verifies the signature and timestamp **before anything else** (see "Webhook receiver" below), answers BunMail at once and queues the inbound email id; a worker then fetches `GET /api/v1/inbound/:id/raw` with the BunMail admin key.
 4. rspamd scores the message; likely spam goes to `Junk` instead of `INBOX` (if rspamd is down, `INBOX` and a warning).
 5. For each **envelope recipient** (RCPT TO, never the `To:` or `Cc:` headers) that belongs to a user, it writes the blob once (named by sha256) and adds a `messages` row to that user's mailbox, keyed on (user, BunMail inbound id) so a retried webhook never creates a second copy. Envelope recipients need [BunMail #506](https://github.com/mohamedboukari/bunmail/issues/506). Recipients without a mailbox are ignored and logged, or go to the optional catch-all user.
 6. Sessions selecting that mailbox are notified (IDLE).
 
 A periodic catch-up job lists BunMail's inbound mail and runs steps 3 to 6 for anything not stored yet, so mail sent while bunmail-mailbox was down longer than BunMail's webhook retries (about 81 minutes) still arrives.
+
+### Webhook receiver
+
+`internal/ingest/handler.go` is the only HTTP endpoint. It checks a request in order of cost and trust, and stops at the first failure:
+
+1. `POST` only (`405` otherwise).
+2. `X-BunMail-Signature` and `X-BunMail-Timestamp` present, and the timestamp within `WEBHOOK_TOLERANCE_SECONDS` of the local clock in either direction (`401`). No body byte is read before this.
+3. Body read with a 64 KiB cap (`413`).
+4. Signature: hex HMAC-SHA256 over `<timestamp>.<raw body>` with `BUNMAIL_WEBHOOK_SECRET`, compared in constant time (`401`).
+5. Replay: a signature that was already accepted is refused (`401`). Accepted signatures are remembered in memory until their timestamp leaves the window. BunMail signs every retry again with a fresh timestamp, so a real retry is a new request and passes; storing the same message twice is prevented by the database (see "Data model").
+6. Only now the JSON is parsed. Events other than `email.received` get `204` and are ignored; a missing or malformed `inboundEmailId` gets `400`.
+7. The id goes to the ingest queue and the answer is `202`. A full queue answers `503`, and BunMail retries.
+
+A refused request gets a bare status code. The reason is logged at `warn` with the remote address, and never the secret, the signature, a header value or anything from the body.
 
 ### Reading
 
@@ -66,24 +80,41 @@ internal/
   imapserver/  server.go, session.go, ...
   middleware/  throttle.go, context.go
   logx/        redact.go, context.go
-migrations/                     SQL migrations
-docs/                           plan and module docs
+migrations/                     SQL migrations (NNNN_name.sql) and migrations.go, which embeds them
+docs/                           plan, decisions (docs/decisions/) and module docs
 ```
 
 Repository tooling: `Makefile` (all gates, `make check`), `tools.mod` (pinned dev tools run with `go tool -modfile=tools.mod`), `lefthook.yml` (git hooks), `.golangci.yml`, `.yamlfmt.yaml`, `.commitlint.yaml`, `.changie.yaml` and `.changes/` (changelog fragments), `.testcoverage.yml`, `.goreleaser.yaml` and `Dockerfile` (release), `.github/workflows/` (CI, security, CodeQL, release).
 
-## Data model (PostgreSQL, planned)
+## Database and migrations
 
-| Table | Holds |
-| --- | --- |
-| `users` | email address (unique), password hash (argon2id), status, created_at |
-| `app_passwords` | user_id, name, hash (argon2id), created_at, last_used_at, revoked_at |
-| `mailboxes` | user_id, name, SPECIAL-USE flag, UIDVALIDITY, next UID, highest MODSEQ |
-| `messages` | mailbox_id, UID, blob_id, BunMail inbound id (nullable for APPENDed mail; unique per user when set), size, internal date, flags, MODSEQ |
-| `message_blobs` | sha256 (key), size, storage key. The bytes live in the blob store on disk, never decoded or normalised |
-| `ingest_state` | catch-up high-water mark (last BunMail `received_at` processed) |
+The decisions and the rejected options are in [docs/decisions/0001-postgres-driver-and-migrations.md](docs/decisions/0001-postgres-driver-and-migrations.md).
 
-Every row a session can reach hangs off `users.id`, and every store query filters on it.
+- **Driver:** `jackc/pgx` v5 through its own pool (`pgxpool`), opened from `DATABASE_URL` and pinged at startup.
+- **Migrations:** SQL files named `NNNN_name.sql` in `migrations/`, embedded in the binary and applied at startup by `internal/db`, before anything listens. Forward only, in number order, each file in one transaction with its row in `schema_migrations` (version, name, applied_at).
+- **Lock:** the run holds a PostgreSQL session advisory lock, so instances that start together never migrate twice: one migrates, the others wait and find nothing to do.
+- **Refusing to boot:** a failed file, a database that has a migration the binary does not know (an older binary on a newer schema), or a pending file numbered below an applied one all stop the start.
+
+## Data model (PostgreSQL)
+
+Created by `migrations/0001_initial_schema.sql`. Every id is a `bigint` identity column unless noted; every timestamp is `timestamptz`.
+
+| Table | Columns | Constraints |
+| --- | --- | --- |
+| `users` | `id`, `address`, `password_hash` (argon2id), `status` (`active` or `disabled`), `created_at` | `address` unique and stored lowercase |
+| `app_passwords` | `id`, `user_id`, `name`, `password_hash` (argon2id), `created_at`, `last_used_at`, `revoked_at` | `user_id` references `users`, on delete cascade. A revoked password keeps its row |
+| `mailboxes` | `id`, `user_id`, `name`, `special_use` (`\Sent`, `\Drafts`, `\Trash`, `\Junk`, `\Archive` or null), `uid_validity`, `next_uid`, `highest_modseq`, `created_at` | `user_id` references `users`, on delete cascade. Unique (`user_id`, `name`); INBOX is only stored in capitals, because IMAP treats it as case-insensitive; at most one mailbox per user and special use. `uid_validity` and `next_uid` between 1 and 4294967295 |
+| `message_blobs` | `sha256` (`bytea`, 32 bytes, the primary key), `size`, `storage_key`, `created_at` | `storage_key` unique. The bytes live in the blob store on disk, never decoded or normalised |
+| `messages` | `id`, `user_id`, `mailbox_id`, `uid`, `blob_id`, `bunmail_inbound_id` (null for APPENDed mail), `size`, `internal_date`, `flags` (`text[]`: system flags and keywords), `modseq` | (`mailbox_id`, `user_id`) references `mailboxes`, on delete cascade. `blob_id` references `message_blobs`, on delete **restrict**. Unique (`mailbox_id`, `uid`). Unique (`user_id`, `bunmail_inbound_id`) where the id is not null |
+| `ingest_state` | `id` (boolean, always true), `last_received_at`, `updated_at` | Exactly one row: the catch-up high-water mark (last BunMail `received_at` processed) |
+| `schema_migrations` | `version`, `name`, `applied_at` | Written by the migration runner only |
+
+How the constraints carry the rules:
+
+- **Everything hangs off `users.id`**, and every store query filters on it. `messages.user_id` repeats the mailbox owner so that filter needs no join, and the composite foreign key to `mailboxes (id, user_id)` makes PostgreSQL refuse a message row that names one user while it sits in another user's mailbox.
+- **Deleting a user** removes their app passwords, mailboxes and message rows (cascade). It never removes a blob.
+- **A blob is never deleted while a message points to it** (restrict). Removing unreferenced blobs is the periodic sweep's job.
+- **De-duplication:** one row per user and BunMail inbound id, so a retried webhook or the catch-up poll cannot store a message twice. Several recipients of one message each get a row, all pointing at the same blob. A copy made inside the mailbox (COPY) must leave `bunmail_inbound_id` null on the new row.
 
 The blob store is a directory on a volume (S3 can be added behind the same interface). A blob is written first (temp file, fsync, rename), then its row; a periodic sweep removes blobs no message points to. Backups cover the database and the blob directory.
 
@@ -102,5 +133,5 @@ The blob store is a directory on a volume (S3 can be added behind the same inter
 - One static binary (`CGO_ENABLED=0`, `-trimpath`) in a distroless `static` image running as non-root (UID 65532), published to `ghcr.io/mohamedboukari/bunmail-mailbox` for linux/amd64 and linux/arm64 with build provenance attestations.
 - Runs next to BunMail with its own PostgreSQL database (or schema), a volume for the blob store and an rspamd container. Configuration comes from the environment only; see [.env.example](.env.example).
 - TLS: bunmail-mailbox reads the certificate and key files itself (the reverse proxy only does HTTP) and reloads them on renewal.
-- In BunMail: create an admin key for bunmail-mailbox and an `email.received` webhook pointing at its internal URL.
+- In BunMail: create an admin key for bunmail-mailbox and an `email.received` webhook pointing at its internal URL. BunMail refuses webhook URLs on private addresses by default, so the mailbox app's host has to be listed there as a trusted internal host ([BunMail #538](https://github.com/mohamedboukari/bunmail/issues/538)); the port stays unpublished.
 - Releases are cut by tagging `vX.Y.Z` after the changie release PR; GoReleaser builds the archives and images (see `.claude/skills/release/SKILL.md`).

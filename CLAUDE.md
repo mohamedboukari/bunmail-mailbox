@@ -23,7 +23,7 @@ The full design, data model, IMAP feature phases and milestones are in `docs/pla
 
 - **Language:** Go (latest stable)
 - **IMAP:** [`github.com/emersion/go-imap/v2`](https://github.com/emersion/go-imap) (`imapserver` package); we write the storage backend and auth
-- **Database:** PostgreSQL (driver and migration tool decided in the spike issue)
+- **Database:** PostgreSQL through [`github.com/jackc/pgx/v5`](https://github.com/jackc/pgx) (`pgxpool`); migrations are SQL files in `migrations/`, embedded and applied at startup by `internal/db` (see `docs/decisions/0001-postgres-driver-and-migrations.md`)
 - **Passwords:** argon2id (`golang.org/x/crypto/argon2`)
 - **Logging:** `log/slog`, JSON output
 - **Deploy:** one static binary in a Docker image, next to BunMail
@@ -31,7 +31,7 @@ The full design, data model, IMAP feature phases and milestones are in `docs/pla
 
 ## Development commands
 
-Go is pinned in `go.mod` (`go 1.27`, `toolchain go1.27.4`; `GOTOOLCHAIN=auto` downloads it). Dev tools are pinned in a separate `tools.mod` and run with `go tool -modfile=tools.mod <tool>`, so they never touch the server module; golangci-lint is a binary installed by `make tools`.
+Go is pinned in `go.mod` (`go 1.27`, `toolchain go1.27.5`; `GOTOOLCHAIN=auto` downloads it). Dev tools are pinned in a separate `tools.mod` and run with `go tool -modfile=tools.mod <tool>`, so they never touch the server module; golangci-lint is a binary installed by `make tools`.
 
 ```bash
 make tools                     # once: pinned golangci-lint binary + tools.mod downloads
