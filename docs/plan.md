@@ -78,13 +78,14 @@ go-imap v2 is still in beta (`v2.0.0-beta.9` when this was written). We pin the 
 | `mailboxes`     | per user: name (`INBOX`, `Sent`, `Drafts`, `Trash`, `Junk`, `Archive`, custom), SPECIAL-USE flag, UIDVALIDITY, next UID                              |
 | `messages`      | per mailbox: UID, blob id, BunMail inbound id (nullable: mail APPENDed to Sent or Drafts has none; unique per user when set), size, internal date, flags (`\Seen`, `\Answered`, `\Flagged`, `\Deleted`, `\Draft`), MODSEQ |
 | `message_blobs` | sha256 (the key), size, storage key; the bytes themselves live in the blob store                                                                               |
+| `ingested_messages` | which BunMail messages each user already received (user, inbound id), kept after the message is deleted                                                     |
 | `ingest_state`  | the catch-up job's high-water mark (last BunMail `received_at` processed)                                                                                       |
 
 Notes:
 
 - **Raw bytes must be stored exactly.** BunMail stores inbound mail as the exact bytes received since v0.14.0 ([BunMail #493](https://github.com/mohamedboukari/bunmail/issues/493)), so `/raw` returns the original message. Requires BunMail 0.14.0 or later, and the release that exposes envelope recipients ([BunMail #506](https://github.com/mohamedboukari/bunmail/issues/506)).
 - **Blobs live outside Postgres:** files on disk named by their sha256, behind a small interface so S3 can be added later. Every copy of a message (COPY, MOVE, several recipients) points to the same blob, so bytes are never duplicated. The blob is written first (temp file, fsync, rename), then the row; a periodic sweep removes blobs no message points to. Backups cover the database and the blob directory.
-- De-duplicate on (user, BunMail inbound id) so a retried webhook or the catch-up never creates two copies. To make that a database constraint, `messages` also carries the owning `user_id` (kept equal to the mailbox owner by a foreign key). The exact columns and constraints are in [ARCHITECTURE.md](../ARCHITECTURE.md), "Data model".
+- De-duplicate on (user, BunMail inbound id) so a retried webhook or the catch-up never creates two copies, and a message the user deleted never comes back. The record of what was ingested is its own table, kept until the user is deleted. To make that a database constraint, `messages` also carries the owning `user_id` (kept equal to the mailbox owner by a foreign key). The exact columns and constraints are in [ARCHITECTURE.md](../ARCHITECTURE.md), "Data model".
 - **Driver and migrations:** `jackc/pgx` v5 with its own pool, and a small migration runner in the service itself (SQL files embedded in the binary, applied at startup behind an advisory lock, forward only). The reasons and the rejected options are in [decisions/0001-postgres-driver-and-migrations.md](decisions/0001-postgres-driver-and-migrations.md).
 
 ## 6. Accounts, logins and sending credentials
