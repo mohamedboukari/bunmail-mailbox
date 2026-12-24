@@ -2,7 +2,7 @@
 
 Personal, self-hosted mailboxes for every address on your domain, readable in any mail app (Apple Mail, Outlook, Thunderbird, the Gmail and Outlook phone apps), built on top of [BunMail](https://github.com/mohamedboukari/bunmail).
 
-> **Status: in development, not usable yet.** The service receives and stores mail, and a mail app can log in, see its folders and download whole messages, but not everything that mail apps ask for works yet. Keep port 993 closed to the internet until the lockout after failed logins ([#13](https://github.com/mohamedboukari/bunmail-mailbox/issues/13)) is there. The design is in [docs/plan.md](docs/plan.md) and the work is tracked in the [issues](https://github.com/mohamedboukari/bunmail-mailbox/issues).
+> **Status: in development, not usable yet.** The service receives and stores mail, and a mail app can log in, see its folders and read messages, but not mark, move or delete them yet. Keep port 993 closed to the internet until the lockout after failed logins ([#13](https://github.com/mohamedboukari/bunmail-mailbox/issues/13)) is there. The design is in [docs/plan.md](docs/plan.md) and the work is tracked in the [issues](https://github.com/mohamedboukari/bunmail-mailbox/issues).
 
 ## How it fits with BunMail
 

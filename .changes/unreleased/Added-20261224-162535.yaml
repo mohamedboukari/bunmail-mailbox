@@ -1,0 +1,5 @@
+kind: Added
+body: 'Mail apps can show messages: sender, subject, the list of attachments, and each part on its own. Mail that breaks the rules stays readable.'
+time: 2026-12-24T16:25:35.170811+01:00
+custom:
+    Issue: "9"
