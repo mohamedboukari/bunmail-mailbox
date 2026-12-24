@@ -5,18 +5,25 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/hex"
+	"encoding/pem"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/emersion/go-imap/v2/imapclient"
 
 	"github.com/mohamedboukari/bunmail-mailbox/internal/db"
 	"github.com/mohamedboukari/bunmail-mailbox/internal/db/dbtest"
@@ -56,9 +63,11 @@ func eventually(t *testing.T, what string, condition func() bool) {
 // testEnv is a complete environment around a real database.
 func testEnv(t *testing.T, databaseURL, bunMailURL string) map[string]string {
 	t.Helper()
+	certFile, keyFile := testCertificate(t)
 	return map[string]string{
-		"IMAP_TLS_CERT_FILE":     "/certs/fullchain.pem",
-		"IMAP_TLS_KEY_FILE":      "/certs/privkey.pem",
+		"IMAP_LISTEN_ADDR":       freeAddr(t),
+		"IMAP_TLS_CERT_FILE":     certFile,
+		"IMAP_TLS_KEY_FILE":      keyFile,
 		"DATABASE_URL":           databaseURL,
 		"WEBHOOK_LISTEN_ADDR":    freeAddr(t),
 		"BUNMAIL_WEBHOOK_SECRET": testWebhookSecret,
@@ -66,6 +75,29 @@ func testEnv(t *testing.T, databaseURL, bunMailURL string) map[string]string {
 		"BUNMAIL_API_KEY":        "test-bunmail-key-not-a-real-one-0000000",
 		"BLOB_DIR":               t.TempDir(),
 	}
+}
+
+// testCertificate writes the certificate of httptest, for 127.0.0.1, to files.
+func testCertificate(t *testing.T) (certFile, keyFile string) {
+	t.Helper()
+	server := httptest.NewTLSServer(nil)
+	defer server.Close()
+	pair := server.TLS.Certificates[0]
+	key, err := x509.MarshalPKCS8PrivateKey(pair.PrivateKey)
+	if err != nil {
+		t.Fatalf("encode key: %v", err)
+	}
+	dir := t.TempDir()
+	certFile, keyFile = filepath.Join(dir, "cert.pem"), filepath.Join(dir, "key.pem")
+	for file, block := range map[string]*pem.Block{
+		certFile: {Type: "CERTIFICATE", Bytes: pair.Certificate[0]},
+		keyFile:  {Type: "PRIVATE KEY", Bytes: key},
+	} {
+		if err := os.WriteFile(file, pem.EncodeToMemory(block), 0o600); err != nil {
+			t.Fatalf("write %s: %v", file, err)
+		}
+	}
+	return certFile, keyFile
 }
 
 const testWebhookSecret = "test-webhook-secret-not-a-real-one-0000"
@@ -77,8 +109,8 @@ func lookupIn(env map[string]string) func(string) (string, bool) {
 	}
 }
 
-// From a missed message and from a signed webhook to rows in the INBOX, then a
-// clean stop.
+// From a missed message and from a signed webhook to rows in the INBOX, a login
+// of a mail app, then a clean stop.
 func TestServeStoresMail(t *testing.T) {
 	t.Parallel()
 
@@ -158,10 +190,30 @@ func TestServeStoresMail(t *testing.T) {
 		})
 	}
 
+	var password bytes.Buffer
+	if code := run(t.Context(), []string{"app-password", "add", "alice@example.com", "phone"}, lookupIn(env), &password, &password); code != 0 {
+		t.Fatalf("app-password add = %d: %s", code, password.String())
+	}
+	secret := regexp.MustCompile(`[a-z0-9]{4}(-[a-z0-9]{4})+`).FindString(password.String())
+	client, err := imapclient.DialTLS(env["IMAP_LISTEN_ADDR"], &imapclient.Options{TLSConfig: &tls.Config{InsecureSkipVerify: true}})
+	if err != nil {
+		t.Fatalf("connect over IMAP: %v", err)
+	}
+	defer client.Close()
+	if err := client.Login("alice@example.com", secret).Wait(); err != nil {
+		t.Fatalf("log in over IMAP: %v", err)
+	}
+
 	stop()
 	select {
+	case <-client.Closed():
+	case <-time.After(10 * time.Second):
+		t.Error("the mail app is still connected after the stop")
+	}
+	select {
 	case code := <-exit:
-		if code != 0 || !strings.Contains(logs.String(), `"msg":"mailboxd stopped"`) {
+		_, afterSession, _ := strings.Cut(logs.String(), `"msg":"imap session closed"`)
+		if code != 0 || !strings.Contains(afterSession, `"msg":"mailboxd stopped"`) {
 			t.Errorf("run() = %d, want a clean stop; log: %s", code, logs)
 		}
 	case <-time.After(10 * time.Second):
@@ -191,7 +243,9 @@ func TestServeRefusesToStart(t *testing.T) {
 	databaseURL := dbtest.NewDatabase(t)
 
 	tests := []struct{ name, key, value, want string }{
-		{"port is taken", "WEBHOOK_LISTEN_ADDR", taken.Addr().String(), "listen for webhooks"},
+		{"webhook port is taken", "WEBHOOK_LISTEN_ADDR", taken.Addr().String(), "listen for webhooks"},
+		{"IMAP port is taken", "IMAP_LISTEN_ADDR", taken.Addr().String(), "listen for IMAP"},
+		{"no certificate", "IMAP_TLS_CERT_FILE", "/does/not/exist.pem", "load the IMAP certificate"},
 		{"blob directory cannot be made", "BLOB_DIR", "/dev/null/blobs", "blob directory"},
 	}
 	for _, tt := range tests {

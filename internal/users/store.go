@@ -189,6 +189,19 @@ func (s *Store) findLogin(ctx context.Context, address, label string) (login Log
 	return login, hash, nil
 }
 
+// loginActive reports whether the user is active and the app password live.
+func (s *Store) loginActive(ctx context.Context, login Login) (bool, error) {
+	const query = `
+		SELECT EXISTS (
+			SELECT FROM users u JOIN app_passwords p ON p.user_id = u.id
+			WHERE u.id = $1 AND u.status = 'active' AND p.id = $2 AND p.revoked_at IS NULL)`
+	var active bool
+	if err := s.pool.QueryRow(ctx, query, login.UserID, login.AppPasswordID).Scan(&active); err != nil {
+		return false, fmt.Errorf("check login again: %w", err)
+	}
+	return active, nil
+}
+
 // markUsed records a login, at most once a minute: mail apps open several
 // connections at once.
 func (s *Store) markUsed(ctx context.Context, appPasswordID int64) error {

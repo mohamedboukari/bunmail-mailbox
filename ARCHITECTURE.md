@@ -2,7 +2,7 @@
 
 How bunmail-mailbox is built and how it fits next to BunMail. The full design rationale, IMAP feature phases and milestones are in [docs/plan.md](docs/plan.md); this file describes the structure the code follows.
 
-> **Status:** `cmd/mailboxd` receives mail: it takes BunMail's webhook, looks for mail the webhook missed, and stores each message for its recipients. Accounts and app passwords are managed with the `mailboxd user` and `mailboxd app-password` commands. The spam check, the IMAP server and `internal/middleware` are planned and land with their milestones.
+> **Status:** `cmd/mailboxd` receives mail: it takes BunMail's webhook, looks for mail the webhook missed, and stores each message for its recipients. Accounts and app passwords are managed with the `mailboxd user` and `mailboxd app-password` commands. Mail apps can connect and log in over IMAP; folders and reading follow. The spam check and `internal/middleware` are planned and land with their milestones.
 
 ## Components
 
@@ -93,6 +93,13 @@ A refused request gets a bare status code. The reason is logged at `warn` with t
 
 Mail apps connect to port 993 (implicit TLS), log in with the address and an app password, and use IMAP commands that `imapserver` maps to service calls. Every query is scoped to the authenticated user.
 
+- **Encrypted from the first byte.** There is no unencrypted port and no STARTTLS, and TLS is 1.2 or later. The service refuses to start without a usable certificate. A new connection looks at the certificate files, at most once a minute, and loads them when they changed; a pair that cannot be used is logged as an error and the previous one stays.
+- **Limits:** 1,000 connections at once, 10 seconds to start encryption, 1 minute to log in, 30 seconds of work for one command, and the library's own limits on silence and on the length of a command. Limits per IP address and the lockout are planned (#13).
+- **A session ends with its login.** Once a minute an open session checks that its user is active and its app password is not revoked. When the database cannot be asked, the session goes on.
+- **A login that could not be checked** is answered with `UNAVAILABLE`, not with "wrong password", so a mail app does not ask for a new one.
+- **On a stop** every client gets a `BYE` and has 3 seconds to take it.
+- **`go-imap` is a beta**, pinned to an exact version. Only `internal/imapserver` uses it. What the library does not do is done there: the limits before the login, waiting for sessions at a stop, and a context for each command.
+
 ### Accounts and logins
 
 `internal/users` creates accounts and checks logins. There is no open signup, and no main account password: mail apps only use app passwords, so nothing would check one before there is a web page.
@@ -121,7 +128,7 @@ internal/
   messages/    service.go, store.go, blobs.go (raw bytes on disk), types.go
   ingest/      handler.go, service.go, catchup.go, store.go
   bunmail/     client.go, inbound.go, sending_keys.go, shorten.go, types.go
-  imapserver/  server.go, session.go, ...
+  imapserver/  server.go, listener.go (limits, TLS), certificate.go (reload), session.go, unavailable.go, logger.go
   middleware/  throttle.go, context.go
   logx/        redact.go, context.go
 migrations/                     SQL migrations (NNNN_name.sql) and migrations.go, which embeds them

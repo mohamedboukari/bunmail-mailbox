@@ -1,0 +1,110 @@
+// Package imapserver lets mail apps read their mailbox over IMAP. It
+// translates between the go-imap library and the services, and holds no
+// business logic and no SQL.
+package imapserver
+
+import (
+	"context"
+	"crypto/tls"
+	"log/slog"
+	"net"
+	"time"
+
+	"github.com/emersion/go-imap/v2"
+	goimap "github.com/emersion/go-imap/v2/imapserver"
+
+	"github.com/mohamedboukari/bunmail-mailbox/internal/users"
+)
+
+const (
+	// maxConnections is how many clients may be connected at once. A mail app
+	// opens about five for each account.
+	maxConnections = 1000
+	// drainTimeout is how long a stop waits for the sessions. It is longer than
+	// byeTimeout, and with it stays under the 10 seconds Docker waits.
+	drainTimeout = byeTimeout + time.Second
+)
+
+// Accounts is what the server needs from the users service.
+type Accounts interface {
+	// Authenticate returns users.ErrBadLogin for a login that is refused, and
+	// any other error when it could not be checked.
+	Authenticate(ctx context.Context, address, password string) (users.Login, error)
+	// LoginActive reports whether a login would still be accepted.
+	LoginActive(ctx context.Context, login users.Login) (bool, error)
+}
+
+// Server is the IMAP server.
+type Server struct {
+	accounts Accounts
+	tls      *tls.Config
+	// slots holds one item for each open connection.
+	slots  chan struct{}
+	logger *slog.Logger
+}
+
+// NewServer returns a Server with the certificate in the two PEM files. It
+// fails when they cannot be used, because there is no unencrypted IMAP.
+func NewServer(certFile, keyFile string, accounts Accounts, logger *slog.Logger) (*Server, error) {
+	certificate, err := loadCertificate(certFile, keyFile, logger)
+	if err != nil {
+		return nil, err
+	}
+	return &Server{
+		accounts: accounts,
+		tls:      &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: certificate.get},
+		slots:    make(chan struct{}, maxConnections),
+		logger:   logger,
+	}, nil
+}
+
+// Serve answers the clients that connect to plain, which it closes, until ctx
+// is cancelled. Then it says goodbye to every client and returns nil.
+func (s *Server) Serve(ctx context.Context, plain net.Listener) error {
+	serving, stop := context.WithCancelCause(ctx)
+	defer stop(nil)
+	defer context.AfterFunc(serving, func() { _ = plain.Close() })()
+
+	encrypted := &listener{
+		Listener: plain,
+		tls:      s.tls,
+		slots:    s.slots,
+		ready:    make(chan net.Conn),
+		stop:     serving.Done(),
+		logger:   s.logger,
+	}
+	go func() { stop(encrypted.run(serving)) }()
+
+	library := goimap.New(&goimap.Options{
+		NewSession: func(conn *goimap.Conn) (goimap.Session, *goimap.GreetingData, error) {
+			return s.newSession(serving, conn), nil, nil
+		},
+		Caps:   imap.CapSet{imap.CapIMAP4rev1: {}},
+		Logger: libraryLogger{s.logger},
+	})
+	// It returns after a stop, whose reason this does not replace.
+	stop(library.Serve(encrypted))
+
+	if !s.drain() {
+		s.logger.WarnContext(ctx, "imap sessions did not end in time", "open", len(s.slots))
+	}
+	// Closes whatever is left.
+	_ = library.Close()
+	if ctx.Err() != nil {
+		return nil
+	}
+	return context.Cause(serving)
+}
+
+// drain waits until every connection has given its slot back.
+func (s *Server) drain() bool {
+	timeout := time.After(drainTimeout)
+	for range cap(s.slots) {
+		select {
+		case s.slots <- struct{}{}:
+		case <-timeout:
+			return false
+		}
+	}
+	return true
+}

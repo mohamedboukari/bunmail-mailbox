@@ -30,13 +30,13 @@ What bunmail-mailbox protects, from whom, and how. Update this file in the same 
 
 | # | Threat | Mitigation | State |
 | --- | --- | --- | --- |
-| T1 | **Credential stuffing / brute force** on IMAP LOGIN | argon2id hashes, constant-time compare, lockout per IP and per account, app passwords per device (revocable), uniform error and equal work for unknown user and bad password, at most 4 hashes at once | Password check in place; lockout and login planned (M2) |
-| T2 | **Plaintext credential capture** | IMAP on 993 with implicit TLS only; no port 143, no STARTTLS downgrade, no plaintext LOGIN. Config refuses to boot without a certificate and key | Config guard in place; listener planned (M2) |
+| T1 | **Credential stuffing / brute force** on IMAP LOGIN | argon2id hashes, constant-time compare, lockout per IP and per account, app passwords per device (revocable), uniform error and equal work for unknown user and bad password, at most 4 hashes at once | Login in place; lockout planned (#13). Do not open port 993 to the internet before |
+| T2 | **Plaintext credential capture** | IMAP on 993 with implicit TLS only; no port 143, no STARTTLS downgrade, no plaintext LOGIN. The service refuses to start without a usable certificate; TLS 1.2 or later | In place |
 | T3 | **Cross-user access** (a session reads, flags or appends to another user's mailbox) | Every store query filters on the authenticated user id; mailbox and message ids are never trusted from the client without that filter; tests try cross-user access and must fail | Planned (M1, M2) |
 | T4 | **Webhook forgery or replay** (injecting mail into a mailbox) | Verify BunMail's HMAC signature (constant-time) and timestamp window first, before parsing; body capped at 64 KiB; an accepted signature is refused a second time within the window; the response never says why a request was refused; webhook port never published; de-duplication on the BunMail inbound id | In place |
 | T5 | **Raw message tampering** (altered bytes break DKIM, S/MIME, PGP or hide content) | Raw bytes fetched from BunMail's `/raw` and stored byte for byte, never decoded or normalised; sha256 kept with each blob; an answer of another type, over the limit or cut short is refused; requires BunMail 0.15.0+ | In place |
 | T6 | **DoS through huge messages** | Size cap on the raw fetch and on APPEND literals, streaming reads with a hard limit, per-user quota (phase 2) | Raw fetch cap in place, at most two messages in memory (webhook and catch-up); parsed bodies in BunMail's answers are dropped as they arrive; the rest planned (M2) |
-| T7 | **DoS through IMAP commands** (many connections, huge literals, slow clients, expensive SEARCH) | Connection limits per IP, read and idle timeouts (IDLE re-armed under 30 min), literal size limits, bounded result sets | Planned (M2) |
+| T7 | **DoS through IMAP commands** (many connections, huge literals, slow clients, expensive SEARCH) | Connection limits in total and per IP, time limits for the encryption, the login and each command, read and idle timeouts (IDLE re-armed under 30 min), literal size limits, bounded result sets | Total limit (1,000) and time limits in place; the rest planned (#13, M2) |
 | T8 | **Log leaks** (passwords, keys, subjects, bodies or full addresses in logs) | `log/slog` JSON only; never log secrets or content; addresses through `logx.RedactEmail`; config errors name the variable, never the value | Redaction and config rule in place |
 | T9 | **Secret exposure from code or images** | Secrets only from the environment; `.env` and keys gitignored; gitleaks in pre-commit and CI; distroless non-root image with no shell | In place |
 | T10 | **Supply chain** (malicious dependency, action or base image) | No new dependency without approval; govulncheck in CI and pre-push; actions pinned by SHA; Dependabot with a 7 day cooldown; zizmor and CodeQL in CI; base image pinned by digest; signed build provenance on every release | In place |
@@ -47,6 +47,7 @@ What bunmail-mailbox protects, from whom, and how. Update this file in the same 
 
 ## Residual risks
 
+- **A withdrawn login works for up to a minute more** in a session that is already open: revoking an app password or disabling a user is noticed by a check once a minute, and only while the database answers.
 - **The BunMail admin key is broader than the service needs.** It can read every inbound message in BunMail and create keys, while the service only needs to read mail for its own users and create restricted sending keys. Accepted for now; a narrower key type would have to come from BunMail.
 - **Spam filtering is only as good as rspamd's default rules** until learning from users' `Junk` moves is added, and there is none at all before M2.
 - **Mail is stored unencrypted at rest** in PostgreSQL and the blob directory. Disk or backup theft exposes it; operators should encrypt volumes and backups.

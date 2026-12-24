@@ -1,7 +1,7 @@
 # Spike 0001: go-imap v2 as the IMAP server library
 
 - **Issue:** [#1](https://github.com/mohamedboukari/bunmail-mailbox/issues/1)
-- **Pinned version:** `github.com/emersion/go-imap/v2 v2.0.0-beta.9` (tagged 2026-11-12)
+- **Version tried:** `github.com/emersion/go-imap/v2 v2.0.0-beta.9` (tagged 2026-11-12). The service uses beta.10: on the server side it only adds that a command line that cannot be skipped ends the connection
 - **Decision:** **go**, with the conditions in "Decision" below
 - **Real mail apps:** see "Real mail apps"; the automated part is done
 - **Code:** not merged, as planned. It stays readable in [#29](https://github.com/mohamedboukari/bunmail-mailbox/pull/29) at commit `d564ae4`; the dependency arrives with the IMAP server (#8)

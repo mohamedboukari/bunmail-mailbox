@@ -182,6 +182,12 @@ func (s *Service) Authenticate(ctx context.Context, address, password string) (L
 	return login, nil
 }
 
+// LoginActive reports whether a login would still be accepted: the user is not
+// disabled or deleted, and the app password is not revoked.
+func (s *Service) LoginActive(ctx context.Context, login Login) (bool, error) {
+	return s.store.loginActive(ctx, login)
+}
+
 // IDsByAddress returns the user id of each address that belongs to a user,
 // keyed by the address as it was given. An address without a user is left out.
 //
