@@ -23,24 +23,51 @@ var (
 )
 
 // Poll is called after each command. It tells the client what other sessions
-// changed, and about new messages.
-func (s *session) Poll(w *goimap.UpdateWriter, _ bool) error {
+// changed, about new messages, and which ones are gone.
+//
+// The last is not allowed after FETCH, STORE and SEARCH: a client may have sent
+// the next command already, with numbers that would then mean other messages.
+func (s *session) Poll(w *goimap.UpdateWriter, allowExpunge bool) error {
 	if s.open == nil {
 		return nil
 	}
 	ctx, cancel := s.command()
 	defer cancel()
-	modseq, changed, err := s.server.services.Messages.Changes(ctx, s.login.UserID, s.open.id, s.open.modseq)
+	changes, err := s.server.services.Messages.Changes(ctx, s.login.UserID, s.open.id, s.open.modseq)
 	if err != nil {
 		// The command itself has worked, and an error here would end the
 		// connection. The next command looks again.
 		_ = s.failed(ctx, "look for changes", err)
 		return nil
 	}
-	s.open.modseq = modseq
+	if changes.ModSeq != s.open.modseq {
+		s.open.modseq = changes.ModSeq
+		if err := s.report(w, changes); err != nil {
+			return err
+		}
+	}
+	if !s.open.removed || !allowExpunge {
+		return nil
+	}
 
+	left, err := s.server.services.Messages.UIDs(ctx, s.login.UserID, s.open.id)
+	if err != nil {
+		_ = s.failed(ctx, "look for removed messages", err)
+		return nil
+	}
+	gone := slices.DeleteFunc(slices.Clone(s.open.uids), func(uid uint32) bool {
+		_, found := slices.BinarySearch(left, uid)
+		return found
+	})
+	s.open.removed = false
+	return s.open.remove(gone, w.WriteExpunge)
+}
+
+// report tells the client about changed flags and new messages, and notes
+// whether others are gone.
+func (s *session) report(w *goimap.UpdateWriter, changes messages.Changes) error {
 	var added []uint32
-	for _, message := range changed {
+	for _, message := range changes.Messages {
 		if _, known := slices.BinarySearch(s.open.uids, message.UID); !known {
 			added = append(added, message.UID)
 			continue
@@ -49,10 +76,15 @@ func (s *session) Poll(w *goimap.UpdateWriter, _ bool) error {
 			return err
 		}
 	}
+	s.open.uids = append(s.open.uids, added...)
+	// Every message of the folder is in the list now, so when the folder has
+	// fewer, some were removed.
+	if changes.Count != len(s.open.uids) {
+		s.open.removed = true
+	}
 	if len(added) == 0 {
 		return nil
 	}
-	s.open.uids = append(s.open.uids, added...)
 	return w.WriteNumMessages(s.open.count())
 }
 

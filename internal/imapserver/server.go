@@ -53,7 +53,9 @@ type Messages interface {
 	// ChangeFlags returns messages.ErrBadFlag or messages.ErrFlagLimit for flags
 	// that are not accepted.
 	ChangeFlags(ctx context.Context, userID, mailboxID int64, uids []uint32, change messages.FlagChange) (messages.FlagResult, error)
-	Changes(ctx context.Context, userID, mailboxID, since int64) (modseq int64, changed []messages.MessageFlags, err error)
+	Changes(ctx context.Context, userID, mailboxID, since int64) (messages.Changes, error)
+	Deleted(ctx context.Context, userID, mailboxID int64) ([]uint32, error)
+	Expunge(ctx context.Context, userID, mailboxID int64, uids []uint32) ([]uint32, error)
 }
 
 // Services are the features the server gives access to.

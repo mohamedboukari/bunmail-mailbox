@@ -92,26 +92,24 @@ func TestChangeFlags(t *testing.T) {
 		7: {{1, []string{}}},
 		9: nil,
 	} {
-		modseq, got, err := service.Changes(t.Context(), alice, inbox, since)
-		if err != nil || modseq != 9 || !slices.EqualFunc(got, want, equalFlags) {
-			t.Errorf("Changes(%d) = %d, %+v, %v, want 9, %+v", since, modseq, got, err, want)
+		got, err := service.Changes(t.Context(), alice, inbox, since)
+		if err != nil || got.ModSeq != 9 || !slices.EqualFunc(got.Messages, want, equalFlags) {
+			t.Errorf("Changes(%d) = %+v, %v, want 9, %+v", since, got, err, want)
 		}
-	}
-	// The change is known although its message is gone.
-	mustExec(t, pool, "DELETE FROM messages WHERE user_id = $1 AND uid = 1", alice)
-	if modseq, got, err := service.Changes(t.Context(), alice, inbox, 7); err != nil || modseq != 9 || len(got) != 0 {
-		t.Errorf("Changes() = %d, %+v, %v, want only 9", modseq, got, err)
+		if since < 9 && got.Count != 3 {
+			t.Errorf("Changes(%d) has %d messages in the folder, want 3", since, got.Count)
+		}
 	}
 
 	// Bob knows the number of the folder, and can neither change nor see it.
 	if _, err := service.ChangeFlags(t.Context(), bob, inbox, []uint32{2, 3}, FlagChange{SetFlags, []string{"bob"}}); err == nil {
 		t.Error("Bob changed the folder of Alice")
 	}
-	if modseq, got, err := service.Changes(t.Context(), bob, inbox, 0); err != nil || modseq != 0 || len(got) != 0 {
-		t.Errorf("Changes(bob) = %d, %+v, %v, want nothing", modseq, got, err)
+	if got, err := service.Changes(t.Context(), bob, inbox, 0); err != nil || got.ModSeq != 0 || got.Count != 0 || len(got.Messages) != 0 {
+		t.Errorf("Changes(bob) = %+v, %v, want nothing", got, err)
 	}
-	if modseq, _, err := service.Changes(t.Context(), alice, inbox, 0); err != nil || modseq != 9 {
-		t.Errorf("Changes() = %d, %v, want still 9", modseq, err)
+	if got, err := service.Changes(t.Context(), alice, inbox, 0); err != nil || got.ModSeq != 9 {
+		t.Errorf("Changes() = %+v, %v, want still 9", got, err)
 	}
 }
 
@@ -221,12 +219,12 @@ func TestChangesFromManySides(t *testing.T) {
 			finished = true // One last look.
 		default:
 		}
-		now, changed, err := service.Changes(t.Context(), alice, inbox, modseq)
-		if err != nil || now < modseq {
-			t.Fatalf("Changes(%d) = %d, %v", modseq, now, err)
+		changes, err := service.Changes(t.Context(), alice, inbox, modseq)
+		if err != nil || changes.ModSeq < modseq {
+			t.Fatalf("Changes(%d) = %+v, %v", modseq, changes, err)
 		}
-		modseq = now
-		for _, message := range changed {
+		modseq = changes.ModSeq
+		for _, message := range changes.Messages {
 			seen[message.UID] = message.Flags
 		}
 	}

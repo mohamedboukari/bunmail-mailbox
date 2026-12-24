@@ -317,10 +317,16 @@ func TestReadWithoutADatabase(t *testing.T) {
 	if _, err := store.get(t.Context(), 1, 1, []uint32{1}); err == nil {
 		t.Error("get() error = nil")
 	}
-	if _, _, err := store.changes(t.Context(), 1, 1, 0); err == nil {
+	if _, err := store.changes(t.Context(), 1, 1, 0); err == nil {
 		t.Error("changes() error = nil")
 	}
 	if _, err := store.changeFlags(t.Context(), 1, 1, []uint32{1}, FlagChange{}); err == nil {
 		t.Error("changeFlags() error = nil")
+	}
+	if _, err := store.deleted(t.Context(), 1, 1); err == nil {
+		t.Error("deleted() error = nil")
+	}
+	if _, err := store.expunge(t.Context(), 1, 1, []uint32{1}); err == nil {
+		t.Error("expunge() error = nil")
 	}
 }

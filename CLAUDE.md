@@ -83,11 +83,11 @@ internal/
   db/          db.go (pool), migrate.go
   users/       service.go, store.go, password.go (argon2id), types.go
   mailboxes/   service.go, store.go, types.go       (folders, UIDs, flags)
-  messages/    service.go, flags.go, store.go, blobs.go, types.go   (raw bytes, blobs)
+  messages/    service.go, flags.go, expunge.go, store.go, blobs.go, types.go   (raw bytes, blobs)
   rfc822/      parse.go, header.go, value.go, envelope.go   (finds the parts of a raw message)
   ingest/      handler.go (webhook, thin), service.go, catchup.go, store.go
   bunmail/     client.go, inbound.go, sending_keys.go (BunMail API client)
-  imapserver/  server.go, listener.go, certificate.go, session.go, folders.go, fetch.go, content.go, flags.go, search.go   (thin adapter over go-imap v2)
+  imapserver/  server.go, listener.go, certificate.go, session.go, folders.go, fetch.go, content.go, flags.go, expunge.go, search.go   (thin adapter over go-imap v2)
   middleware/  throttle.go, context.go
   logx/        redact.go, context.go
 migrations/                     SQL migrations
