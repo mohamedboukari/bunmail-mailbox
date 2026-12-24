@@ -24,7 +24,7 @@ mail apps ── SMTP (465) ─────────────────�
 
 ## Requirements (once built)
 
-- [BunMail](https://github.com/mohamedboukari/bunmail) 0.14.0 or later (exact raw message storage), and the release that exposes envelope recipients ([BunMail #506](https://github.com/mohamedboukari/bunmail/issues/506))
+- [BunMail](https://github.com/mohamedboukari/bunmail) 0.15.0 or later
 - PostgreSQL, and a disk volume for message files
 - rspamd (spam check, runs as a container next to the service)
 - A TLS certificate for the mail host

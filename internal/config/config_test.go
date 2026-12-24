@@ -23,12 +23,18 @@ func validEnv() map[string]string {
 		envIMAPTLSKeyFile:    "/certs/privkey.pem",
 		envDatabaseURL:       "postgres://mailbox:pw@localhost:5432/mailbox",
 		envWebhookSigningKey: testWebhookSecret,
+		envBunMailURL:        "http://bunmail:3000",
+		envBunMailAdminKey:   testBunMailAPIKey,
 	}
 }
 
 // testWebhookSecret is long enough to pass the length check and plainly not
 // a real secret.
 const testWebhookSecret = "test-webhook-secret-not-a-real-one-0000"
+
+// testBunMailAPIKey is long enough to pass the length check and plainly not
+// a real key.
+const testBunMailAPIKey = "test-bunmail-key-not-a-real-one-0000000"
 
 func TestLoad(t *testing.T) {
 	t.Parallel()
@@ -144,6 +150,66 @@ func TestLoad(t *testing.T) {
 			wantKeys: []string{envWebhookToleranceSeconds},
 		},
 		{
+			name:     "missing bunmail url",
+			edit:     func(env map[string]string) { delete(env, envBunMailURL) },
+			wantErr:  []error{ErrMissing},
+			wantKeys: []string{envBunMailURL},
+		},
+		{
+			name:     "bunmail url without scheme",
+			edit:     func(env map[string]string) { env[envBunMailURL] = "bunmail:3000" },
+			wantErr:  []error{ErrInvalid},
+			wantKeys: []string{envBunMailURL},
+		},
+		{
+			name:     "bunmail url with another scheme",
+			edit:     func(env map[string]string) { env[envBunMailURL] = "ftp://bunmail" },
+			wantErr:  []error{ErrInvalid},
+			wantKeys: []string{envBunMailURL},
+		},
+		{
+			name:     "bunmail url without host",
+			edit:     func(env map[string]string) { env[envBunMailURL] = "http://:3000" },
+			wantErr:  []error{ErrInvalid},
+			wantKeys: []string{envBunMailURL},
+		},
+		{
+			name:     "bunmail url with credentials",
+			edit:     func(env map[string]string) { env[envBunMailURL] = "http://me:pw@bunmail:3000" },
+			wantErr:  []error{ErrInvalid},
+			wantKeys: []string{envBunMailURL},
+		},
+		{
+			name:     "bunmail url with a query",
+			edit:     func(env map[string]string) { env[envBunMailURL] = "http://bunmail:3000/?a=b" },
+			wantErr:  []error{ErrInvalid},
+			wantKeys: []string{envBunMailURL},
+		},
+		{
+			name:     "bunmail url with a fragment",
+			edit:     func(env map[string]string) { env[envBunMailURL] = "http://bunmail:3000/#a" },
+			wantErr:  []error{ErrInvalid},
+			wantKeys: []string{envBunMailURL},
+		},
+		{
+			name:     "missing bunmail api key",
+			edit:     func(env map[string]string) { delete(env, envBunMailAdminKey) },
+			wantErr:  []error{ErrMissing},
+			wantKeys: []string{envBunMailAdminKey},
+		},
+		{
+			name:     "bunmail api key that is only the prefix",
+			edit:     func(env map[string]string) { env[envBunMailAdminKey] = "bm_live_a1b2" },
+			wantErr:  []error{ErrInvalid},
+			wantKeys: []string{envBunMailAdminKey},
+		},
+		{
+			name:     "bunmail api key with a line break inside",
+			edit:     func(env map[string]string) { env[envBunMailAdminKey] = testBunMailAPIKey + "\n" + testBunMailAPIKey },
+			wantErr:  []error{ErrInvalid},
+			wantKeys: []string{envBunMailAdminKey},
+		},
+		{
 			name: "every problem is reported at once",
 			edit: func(env map[string]string) {
 				env[envIMAPListenAddr] = ":0"
@@ -151,9 +217,11 @@ func TestLoad(t *testing.T) {
 				delete(env, envIMAPTLSKeyFile)
 				delete(env, envDatabaseURL)
 				delete(env, envWebhookSigningKey)
+				delete(env, envBunMailURL)
+				delete(env, envBunMailAdminKey)
 			},
 			wantErr:  []error{ErrInvalid, ErrMissing},
-			wantKeys: []string{envIMAPListenAddr, envIMAPTLSCertFile, envIMAPTLSKeyFile, envDatabaseURL, envWebhookSigningKey},
+			wantKeys: []string{envIMAPListenAddr, envIMAPTLSCertFile, envIMAPTLSKeyFile, envDatabaseURL, envWebhookSigningKey, envBunMailURL, envBunMailAdminKey},
 		},
 	}
 
@@ -174,6 +242,9 @@ func TestLoad(t *testing.T) {
 				}
 				if got.Database.URL != env[envDatabaseURL] {
 					t.Errorf("Load().Database.URL does not match %s", envDatabaseURL)
+				}
+				if want := (BunMail{URL: "http://bunmail:3000", APIKey: testBunMailAPIKey}); got.BunMail != want {
+					t.Error("Load().BunMail does not match the environment")
 				}
 				return
 			}
@@ -267,6 +338,9 @@ func TestErrorsNeverContainValues(t *testing.T) {
 		{name: "listen address", key: envIMAPListenAddr, value: secret},
 		{name: "database url with a bad scheme", key: envDatabaseURL, value: "mysql://mailbox:" + secret + "@localhost/mailbox"},
 		{name: "database url that does not parse", key: envDatabaseURL, value: "postgres://mailbox:" + secret + "@local host/%zz"},
+		{name: "bunmail url with credentials", key: envBunMailURL, value: "http://me:" + secret + "@bunmail"},
+		{name: "bunmail url that does not parse", key: envBunMailURL, value: "http://" + secret + " host/%zz"},
+		{name: "short bunmail api key", key: envBunMailAdminKey, value: secret},
 	}
 
 	for _, tt := range tests {

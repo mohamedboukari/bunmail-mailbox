@@ -1,0 +1,5 @@
+kind: Added
+body: 'Client for the BunMail API: reads a received message and its envelope recipients, and manages sending keys limited to one address (`BUNMAIL_URL` and `BUNMAIL_API_KEY` are now required; BunMail 0.15.0 or later).'
+time: 2026-12-24T14:16:47.805389+01:00
+custom:
+    Issue: "5"

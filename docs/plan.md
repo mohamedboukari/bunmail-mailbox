@@ -48,8 +48,8 @@ internet ── MX (port 25) ─────────────────
                                                                └──────────────────────────────┘
 ```
 
-- **Receiving:** BunMail stays the only mail server facing the internet. For each received email, BunMail fires `email.received`; the mailbox app verifies the signature, fetches the raw message (`/raw`), and stores it in the `INBOX` of each **envelope recipient** (RCPT TO) that has a mailbox. Routing never uses the `To:` or `Cc:` headers: the sender writes them, and BCC, aliases and mailing lists only show up in the envelope. BunMail has to expose the envelope recipients first ([BunMail #506](https://github.com/mohamedboukari/bunmail/issues/506)).
-- **Catch-up:** a webhook can be missed (BunMail retries it 5 times over about 81 minutes, then gives up). A periodic job lists BunMail's inbound mail and ingests anything not stored yet, through the same de-duplicated path. BunMail keeps inbound mail until someone deletes it, so a missed webhook never loses mail ([BunMail #507](https://github.com/mohamedboukari/bunmail/issues/507) adds a `since` filter for this).
+- **Receiving:** BunMail stays the only mail server facing the internet. For each received email, BunMail fires `email.received`; the mailbox app verifies the signature, fetches the raw message (`/raw`), and stores it in the `INBOX` of each **envelope recipient** (RCPT TO) that has a mailbox. Routing never uses the `To:` or `Cc:` headers: the sender writes them, and BCC, aliases and mailing lists only show up in the envelope.
+- **Catch-up:** a webhook can be missed (BunMail retries it 5 times over about 81 minutes, then gives up). A periodic job lists BunMail's inbound mail and ingests anything not stored yet, through the same de-duplicated path. BunMail keeps inbound mail until someone deletes it, so a missed webhook never loses mail (its inbound list has a `since` filter and a cursor for this).
 - **Unknown recipients:** BunMail accepts any address on a known domain, so when the mailbox app sees a message it can no longer reject it (a bounce at that point would be backscatter). Mail for an address without a mailbox is ignored and logged; BunMail still keeps it. An optional catch-all user can receive it instead.
 - **Sending:** mail apps send through BunMail's SMTP submission. The mailbox app creates one BunMail API key per user (restricted to their address), so each person has their own sending credentials (see section 6).
 - **Reading:** mail apps talk IMAP to the mailbox app on port 993.
@@ -83,7 +83,7 @@ go-imap v2 is still in beta (`v2.0.0-beta.9` when this was written). We pin the 
 
 Notes:
 
-- **Raw bytes must be stored exactly.** BunMail stores inbound mail as the exact bytes received since v0.14.0 ([BunMail #493](https://github.com/mohamedboukari/bunmail/issues/493)), so `/raw` returns the original message. Requires BunMail 0.14.0 or later, and the release that exposes envelope recipients ([BunMail #506](https://github.com/mohamedboukari/bunmail/issues/506)).
+- **Raw bytes must be stored exactly.** BunMail stores inbound mail as the exact bytes received, and `/raw` returns the original message. Requires BunMail 0.15.0 or later, which also exposes the envelope recipients.
 - **Blobs live outside Postgres:** files on disk named by their sha256, behind a small interface so S3 can be added later. Every copy of a message (COPY, MOVE, several recipients) points to the same blob, so bytes are never duplicated. The blob is written first (temp file, fsync, rename), then the row; a periodic sweep removes blobs no message points to. Backups cover the database and the blob directory.
 - De-duplicate on (user, BunMail inbound id) so a retried webhook or the catch-up never creates two copies, and a message the user deleted never comes back. The record of what was ingested is its own table, kept until the user is deleted. To make that a database constraint, `messages` also carries the owning `user_id` (kept equal to the mailbox owner by a foreign key). The exact columns and constraints are in [ARCHITECTURE.md](../ARCHITECTURE.md), "Data model".
 - **Driver and migrations:** `jackc/pgx` v5 with its own pool, and a small migration runner in the service itself (SQL files embedded in the binary, applied at startup behind an advisory lock, forward only). The reasons and the rejected options are in [decisions/0001-postgres-driver-and-migrations.md](decisions/0001-postgres-driver-and-migrations.md).
@@ -122,7 +122,7 @@ Every phase is tested against Apple Mail (macOS, iOS), Outlook (Windows, macOS, 
 
 - Runs as a Docker container next to BunMail, with its own Postgres database (or a separate schema), a volume for the blob store, and an rspamd container for the spam check.
 - Publish and open port **993**.
-- In BunMail: create an admin key for the mailbox app, and a webhook on `email.received` pointing to the mailbox app's internal URL. BunMail refuses webhook URLs on private addresses by default, so the mailbox app's host has to be listed there as a trusted internal host ([BunMail #538](https://github.com/mohamedboukari/bunmail/issues/538)); the port stays unpublished.
+- In BunMail: create an admin key for the mailbox app, and a webhook on `email.received` pointing to the mailbox app's internal URL. BunMail refuses webhook URLs on private addresses by default, so the mailbox app's host has to be listed in its `WEBHOOK_TRUSTED_INTERNAL_HOSTS`; the port stays unpublished.
 - Users add the account in their mail app:
 
 | Setting         | Value                                                                                            |

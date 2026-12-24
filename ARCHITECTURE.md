@@ -2,7 +2,7 @@
 
 How bunmail-mailbox is built and how it fits next to BunMail. The full design rationale, IMAP feature phases and milestones are in [docs/plan.md](docs/plan.md); this file describes the structure the code follows.
 
-> **Status:** scaffolding. `cmd/mailboxd`, `internal/config`, `internal/db`, `internal/logx`, `migrations/`, the webhook receiver of `internal/ingest` and the store of `internal/messages` that adds a received message to an INBOX (neither yet wired into `cmd/mailboxd`) exist; every other package below is planned and lands with its milestone.
+> **Status:** scaffolding. `cmd/mailboxd`, `internal/config`, `internal/db`, `internal/logx`, the BunMail API client in `internal/bunmail`, `migrations/`, the webhook receiver of `internal/ingest` and the store of `internal/messages` that adds a received message to an INBOX (none of the three wired into `cmd/mailboxd` yet) exist; every other package below is planned and lands with its milestone.
 
 ## Components
 
@@ -15,6 +15,7 @@ How bunmail-mailbox is built and how it fits next to BunMail. The full design ra
 | Mailboxes | `internal/mailboxes` | Folders, SPECIAL-USE, UIDVALIDITY, UID allocation, flags |
 | Messages | `internal/messages` | Metadata, de-duplication, and the blob store: raw RFC 822 bytes on disk named by sha256 (stored byte for byte, shared by every copy) |
 | Ingest | `internal/ingest` | BunMail `email.received` webhook and catch-up poll: verify HMAC, fetch raw, spam check (rspamd), store per envelope recipient |
+| BunMail client | `internal/bunmail` | The only code that calls BunMail's API: reads a received message, creates, lists and revokes the per-user sending keys. Used by `ingest` and `users` |
 | Middleware | `internal/middleware` | Login throttling, request and session context |
 | Database | `internal/db`, `migrations/` | PostgreSQL pool (`pgx` v5), migration runner, SQL migrations embedded in the binary |
 | Helpers | `internal/logx` | Address redaction, log context |
@@ -35,11 +36,11 @@ Ingest (internal/ingest: webhook -> raw fetch -> store per user)
 
 ### Receiving
 
-1. A message reaches BunMail on port 25 (MX). BunMail applies its STARTTLS, DNSBL and rate limit checks and stores the exact bytes (BunMail 0.14.0 or later).
+1. A message reaches BunMail on port 25 (MX). BunMail applies its STARTTLS, DNSBL and rate limit checks and stores the exact bytes and the envelope recipients (BunMail 0.15.0 or later).
 2. BunMail POSTs the HMAC-signed `email.received` webhook to bunmail-mailbox's internal URL.
-3. `ingest` verifies the signature and timestamp **before anything else** (see "Webhook receiver" below), answers BunMail at once and queues the inbound email id; a worker then fetches `GET /api/v1/inbound/:id/raw` with the BunMail admin key.
+3. `ingest` verifies the signature and timestamp **before anything else** (see "Webhook receiver" below), answers BunMail at once and queues the inbound email id; a worker then fetches the envelope recipients (`GET /api/v1/inbound/:id`) and the message itself (`/:id/raw`) with the BunMail admin key (see "BunMail client" below).
 4. rspamd scores the message; likely spam goes to `Junk` instead of `INBOX` (if rspamd is down, `INBOX` and a warning).
-5. For each **envelope recipient** (RCPT TO, never the `To:` or `Cc:` headers) that belongs to a user, it writes the blob once (named by sha256) and adds a `messages` row to that user's mailbox, keyed on (user, BunMail inbound id) so a retried webhook never creates a second copy, and never brings back a message the user deleted. Envelope recipients need [BunMail #506](https://github.com/mohamedboukari/bunmail/issues/506). Recipients without a mailbox are ignored and logged, or go to the optional catch-all user.
+5. For each **envelope recipient** (RCPT TO, never the `To:` or `Cc:` headers) that belongs to a user, it writes the blob once (named by sha256) and adds a `messages` row to that user's mailbox, keyed on (user, BunMail inbound id) so a retried webhook never creates a second copy, and never brings back a message the user deleted. Recipients without a mailbox are ignored and logged, or go to the optional catch-all user.
 6. Sessions selecting that mailbox are notified (IDLE).
 
 A periodic catch-up job lists BunMail's inbound mail and runs steps 3 to 6 for anything not stored yet, so mail sent while bunmail-mailbox was down longer than BunMail's webhook retries (about 81 minutes) still arrives.
@@ -57,6 +58,15 @@ A periodic catch-up job lists BunMail's inbound mail and runs steps 3 to 6 for a
 7. The id goes to the ingest queue and the answer is `202`. A full queue answers `503`, and BunMail retries.
 
 A refused request gets a bare status code. The reason is logged at `warn` with the remote address, and never the secret, the signature, a header value or anything from the body.
+
+### BunMail client
+
+`internal/bunmail` makes every call to BunMail, with one admin key. An admin key sees one BunMail workspace, so one bunmail-mailbox serves one workspace.
+
+- **Limits:** 60 seconds for a whole call, 32 MiB for a raw message (BunMail accepts 10 MiB), 64 MiB for a JSON answer. An answer over the limit or cut short is an error, never a shorter message.
+- **Only BunMail's answers count:** the content type must match, so a proxy's error page is never stored as mail. Redirects are not followed, so the key never goes to another address.
+- **Errors** hold the status, BunMail's error code and how long it asks to wait (100 requests per minute and key by default), and never the key or the body.
+- **Sending keys** are always limited to one address. BunMail reads an empty list of senders as "any address", so an unusable address is refused before the call, and a key that comes back with more rights than asked for is revoked.
 
 ### Reading
 
@@ -76,7 +86,8 @@ internal/
   users/       service.go, store.go, password.go (argon2id), types.go
   mailboxes/   service.go, store.go, types.go
   messages/    service.go, store.go, types.go
-  ingest/      handler.go, service.go, bunmail_client.go
+  ingest/      handler.go, service.go
+  bunmail/     client.go, inbound.go, sending_keys.go, types.go
   imapserver/  server.go, session.go, ...
   middleware/  throttle.go, context.go
   logx/        redact.go, context.go
@@ -134,5 +145,5 @@ The blob store is a directory on a volume (S3 can be added behind the same inter
 - One static binary (`CGO_ENABLED=0`, `-trimpath`) in a distroless `static` image running as non-root (UID 65532), published to `ghcr.io/mohamedboukari/bunmail-mailbox` for linux/amd64 and linux/arm64 with build provenance attestations.
 - Runs next to BunMail with its own PostgreSQL database (or schema), a volume for the blob store and an rspamd container. Configuration comes from the environment only; see [.env.example](.env.example).
 - TLS: bunmail-mailbox reads the certificate and key files itself (the reverse proxy only does HTTP) and reloads them on renewal.
-- In BunMail: create an admin key for bunmail-mailbox and an `email.received` webhook pointing at its internal URL. BunMail refuses webhook URLs on private addresses by default, so the mailbox app's host has to be listed there as a trusted internal host ([BunMail #538](https://github.com/mohamedboukari/bunmail/issues/538)); the port stays unpublished.
+- In BunMail: create an admin key for bunmail-mailbox and an `email.received` webhook pointing at its internal URL. BunMail refuses webhook URLs on private addresses by default, so list the mailbox app's host in BunMail's `WEBHOOK_TRUSTED_INTERNAL_HOSTS`; the port stays unpublished.
 - Releases are cut by tagging `vX.Y.Z` after the changie release PR; GoReleaser builds the archives and images (see `.claude/skills/release/SKILL.md`).
