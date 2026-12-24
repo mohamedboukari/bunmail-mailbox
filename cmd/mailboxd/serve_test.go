@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -17,9 +18,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
+	"github.com/mohamedboukari/bunmail-mailbox/internal/db"
 	"github.com/mohamedboukari/bunmail-mailbox/internal/db/dbtest"
+	"github.com/mohamedboukari/bunmail-mailbox/migrations"
 )
 
 // syncBuffer is a log the test reads while the service writes it.
@@ -76,8 +77,9 @@ func lookupIn(env map[string]string) func(string) (string, bool) {
 	}
 }
 
-// From a signed webhook to a row in the INBOX, then a clean stop.
-func TestServeStoresAnAnnouncedMessage(t *testing.T) {
+// From a missed message and from a signed webhook to rows in the INBOX, then a
+// clean stop.
+func TestServeStoresMail(t *testing.T) {
 	t.Parallel()
 
 	bunMail := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -87,11 +89,31 @@ func TestServeStoresAnAnnouncedMessage(t *testing.T) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/api/v1/inbound" {
+			received := time.Now().Add(time.Second).UTC().Format(time.RFC3339Nano)
+			io.WriteString(w, `{"success":true,"data":[{"id":"inb_missed","envelopeRecipients":["alice@example.com"],"receivedAt":"`+received+`"}],"pagination":{"nextAfter":null}}`)
+			return
+		}
 		io.WriteString(w, `{"success":true,"data":{"id":"inb_1","envelopeRecipients":["alice@example.com"],"receivedAt":"2026-12-24T13:37:00.000Z"}}`)
 	}))
 	t.Cleanup(bunMail.Close)
 	databaseURL := dbtest.NewDatabase(t)
 	env := testEnv(t, databaseURL, bunMail.URL)
+
+	conn, err := db.Open(t.Context(), databaseURL)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(conn.Close)
+	if err := db.Migrate(t.Context(), conn, migrations.Files, slog.New(slog.DiscardHandler)); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	const insert = `
+		WITH u AS (INSERT INTO users (address, password_hash) VALUES ('alice@example.com', 'hash') RETURNING id)
+		INSERT INTO mailboxes (user_id, name, uid_validity) SELECT id, 'INBOX', 1 FROM u`
+	if _, err := conn.Exec(t.Context(), insert); err != nil {
+		t.Fatalf("add user: %v", err)
+	}
 
 	ctx, stop := context.WithCancel(t.Context())
 	defer stop()
@@ -101,18 +123,6 @@ func TestServeStoresAnAnnouncedMessage(t *testing.T) {
 	started := regexp.MustCompile(`"msg":"mailboxd started".*"webhook_addr":"([^"]+)"`)
 	eventually(t, "the start", func() bool { return started.MatchString(logs.String()) })
 	url := "http://" + started.FindStringSubmatch(logs.String())[1] + webhookPath
-
-	conn, err := pgx.Connect(t.Context(), databaseURL)
-	if err != nil {
-		t.Fatalf("connect: %v", err)
-	}
-	t.Cleanup(func() { conn.Close(context.Background()) })
-	const insert = `
-		WITH u AS (INSERT INTO users (address, password_hash) VALUES ('alice@example.com', 'hash') RETURNING id)
-		INSERT INTO mailboxes (user_id, name, uid_validity) SELECT id, 'INBOX', 1 FROM u`
-	if _, err := conn.Exec(t.Context(), insert); err != nil {
-		t.Fatalf("add user: %v", err)
-	}
 
 	body := `{"event":"email.received","data":{"inboundEmailId":"inb_1"}}`
 	timestamp := strconv.FormatInt(time.Now().Unix(), 10)
@@ -138,13 +148,15 @@ func TestServeStoresAnAnnouncedMessage(t *testing.T) {
 	if got := post(hex.EncodeToString(mac.Sum(nil))); got != http.StatusAccepted {
 		t.Fatalf("webhook = %d, want 202", got)
 	}
-	eventually(t, "the message", func() bool {
-		var n int
-		if err := conn.QueryRow(t.Context(), "SELECT count(*) FROM messages WHERE bunmail_inbound_id = 'inb_1'").Scan(&n); err != nil {
-			t.Fatalf("count messages: %v", err)
-		}
-		return n == 1
-	})
+	for _, id := range []string{"inb_missed", "inb_1"} {
+		eventually(t, id, func() bool {
+			var n int
+			if err := conn.QueryRow(t.Context(), "SELECT count(*) FROM messages WHERE bunmail_inbound_id = $1", id).Scan(&n); err != nil {
+				t.Fatalf("count messages: %v", err)
+			}
+			return n == 1
+		})
+	}
 
 	stop()
 	select {

@@ -66,6 +66,8 @@ func serve(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, logger *
 		logger,
 	)
 
+	catchUp := ingest.NewCatchUp(ingestService, bunMail, ingest.NewStore(pool), cfg.Ingest.CatchUpInterval)
+
 	verifier := ingest.NewVerifier(cfg.Ingest.WebhookSecret, cfg.Ingest.WebhookTolerance, time.Now)
 	mux := http.NewServeMux()
 	mux.Handle(webhookPath, ingest.NewHandler(verifier, ingestService, logger))
@@ -86,11 +88,12 @@ func serve(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, logger *
 		return fmt.Errorf("listen for webhooks: %w", err)
 	}
 
-	// Stops the worker when the listener fails, as well as on shutdown.
+	// Stops the workers when the listener fails, as well as on shutdown.
 	workCtx, stopWork := context.WithCancel(ctx)
 	defer stopWork()
 	var work sync.WaitGroup
 	work.Go(func() { ingestService.Run(workCtx) })
+	work.Go(func() { catchUp.Run(workCtx) })
 	served := make(chan error, 1)
 	go func() { served <- server.Serve(listener) }()
 

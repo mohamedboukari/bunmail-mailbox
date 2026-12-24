@@ -14,6 +14,7 @@ const (
 	envWebhookSigningKey       = "BUNMAIL_WEBHOOK_SECRET"
 	envWebhookToleranceSeconds = "WEBHOOK_TOLERANCE_SECONDS"
 	envIngestCatchAll          = "INGEST_CATCHALL_ADDRESS"
+	envCatchUpIntervalSeconds  = "INGEST_CATCHUP_INTERVAL_SECONDS"
 )
 
 // Defaults and bounds of the ingest section.
@@ -28,6 +29,10 @@ const (
 	defaultWebhookToleranceSeconds = 300
 	minWebhookToleranceSeconds     = 30
 	maxWebhookToleranceSeconds     = 900
+	// A run with nothing to do costs BunMail one request.
+	defaultCatchUpIntervalSeconds = 300
+	minCatchUpIntervalSeconds     = 60
+	maxCatchUpIntervalSeconds     = 3600
 )
 
 // Ingest holds the settings of the BunMail webhook receiver and of what
@@ -44,6 +49,9 @@ type Ingest struct {
 	// CatchAllAddress is the user, in lowercase, who gets mail for addresses
 	// without a mailbox. Empty means such mail is ignored.
 	CatchAllAddress string
+	// CatchUpInterval is the time between two looks at BunMail's list for mail
+	// the webhook did not bring.
+	CatchUpInterval time.Duration
 }
 
 // loadIngest reads the ingest section and reports every problem at once.
@@ -70,6 +78,14 @@ func loadIngest(lookup LookupFunc) (Ingest, error) {
 		}
 	}
 
+	catchUpInterval := defaultCatchUpIntervalSeconds
+	if raw := optionalEnv(lookup, envCatchUpIntervalSeconds, ""); raw != "" {
+		catchUpInterval, err = parseInt(envCatchUpIntervalSeconds, raw, minCatchUpIntervalSeconds, maxCatchUpIntervalSeconds)
+		if err != nil {
+			errs = append(errs, err)
+		}
+	}
+
 	catchAll := strings.ToLower(optionalEnv(lookup, envIngestCatchAll, ""))
 	if catchAll != "" {
 		// ParseAddress also reads "Name <address>", which is refused here.
@@ -86,5 +102,6 @@ func loadIngest(lookup LookupFunc) (Ingest, error) {
 		WebhookSecret:     secret,
 		WebhookTolerance:  time.Duration(tolerance) * time.Second,
 		CatchAllAddress:   catchAll,
+		CatchUpInterval:   time.Duration(catchUpInterval) * time.Second,
 	}, nil
 }

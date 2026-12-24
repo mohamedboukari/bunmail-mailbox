@@ -23,10 +23,9 @@ const (
 	// defaultMaxRawBytes is well over BunMail's own limit on a received
 	// message (10 MiB).
 	defaultMaxRawBytes = 32 << 20
-	// defaultMaxJSONBytes is higher because BunMail returns a message's parsed
-	// body along with its recipients, as text and as HTML, and escaping can
-	// make both larger. It still bounds what one hostile message can cost.
-	defaultMaxJSONBytes = 64 << 20
+	// defaultMaxJSONBytes counts what is left once shortStrings has dropped the
+	// parsed bodies: ids, addresses and names.
+	defaultMaxJSONBytes = 8 << 20
 	// maxErrorBytes is how much of an error answer is read, only to find its
 	// code.
 	maxErrorBytes = 64 << 10
@@ -90,6 +89,8 @@ type request struct {
 	method string
 	// path is what follows /api/v1.
 	path []string
+	// query is added to the path when it is not empty.
+	query url.Values
 	// body is sent as JSON when it is not nil.
 	body any
 	// accept is the media type the answer must have.
@@ -111,6 +112,7 @@ func (c *Client) do(ctx context.Context, r *request) ([]byte, error) {
 	}
 
 	target := c.baseURL.JoinPath(append([]string{"api", "v1"}, r.path...)...)
+	target.RawQuery = r.query.Encode()
 	req, err := http.NewRequestWithContext(ctx, r.method, target.String(), body)
 	if err != nil {
 		return nil, fmt.Errorf("build request: %w", err)
@@ -139,6 +141,9 @@ func (c *Client) do(ctx context.Context, r *request) ([]byte, error) {
 	// check that page would be stored as the user's mail.
 	if got, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type")); err != nil || got != r.accept {
 		return nil, fmt.Errorf("content type is not %s: %w", r.accept, ErrBadResponse)
+	}
+	if r.accept == contentTypeJSON {
+		return readLimited(&shortStrings{source: resp.Body}, r.maxBytes)
 	}
 	return readLimited(resp.Body, r.maxBytes)
 }
@@ -181,26 +186,44 @@ func statusError(resp *http.Response) error {
 	return result
 }
 
+// envelope is what BunMail puts around every JSON answer.
+type envelope[T any] struct {
+	Success bool `json:"success"`
+	Data    *T   `json:"data"`
+	// Pagination is only there for lists.
+	Pagination struct {
+		// NextAfter is kept as it is, to tell null from a missing field.
+		NextAfter json.RawMessage `json:"nextAfter"`
+	} `json:"pagination"`
+}
+
 // callJSON makes one call and decodes the data field of the answer into T.
 func callJSON[T any](ctx context.Context, c *Client, r *request) (T, error) {
+	full, err := callAnswer[T](ctx, c, r)
+	if err != nil {
+		var zero T
+		return zero, err
+	}
+	return *full.Data, nil
+}
+
+// callAnswer makes one call and decodes the whole answer. Its Data is never
+// nil.
+func callAnswer[T any](ctx context.Context, c *Client, r *request) (envelope[T], error) {
 	limited := *r
 	limited.accept, limited.maxBytes = contentTypeJSON, c.maxJSONBytes
 
-	var answer struct {
-		Success bool `json:"success"`
-		Data    *T   `json:"data"`
-	}
-	var zero T
 	raw, err := c.do(ctx, &limited)
 	if err != nil {
-		return zero, err
+		return envelope[T]{}, err
 	}
-	if err := json.Unmarshal(raw, &answer); err != nil {
+	var full envelope[T]
+	if err := json.Unmarshal(raw, &full); err != nil {
 		// A JSON error can quote the input, so only its kind is kept.
-		return zero, fmt.Errorf("body is not the expected json: %w", ErrBadResponse)
+		return envelope[T]{}, fmt.Errorf("body is not the expected json: %w", ErrBadResponse)
 	}
-	if !answer.Success || answer.Data == nil {
-		return zero, fmt.Errorf("body has no data: %w", ErrBadResponse)
+	if !full.Success || full.Data == nil {
+		return envelope[T]{}, fmt.Errorf("body has no data: %w", ErrBadResponse)
 	}
-	return *answer.Data, nil
+	return full, nil
 }

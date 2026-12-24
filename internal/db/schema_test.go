@@ -116,6 +116,10 @@ func TestSchemaAppliesOnEmptyDatabase(t *testing.T) {
 	if got := queryInt(t, pool, "SELECT count(*) FROM ingest_state WHERE last_received_at IS NULL"); got != 1 {
 		t.Errorf("ingest_state rows = %d, want the single starting row", got)
 	}
+	// The catch-up begins with the mail that arrives after the installation.
+	if got := queryInt(t, pool, "SELECT count(*) FROM ingest_state WHERE started_at BETWEEN now() - interval '1 minute' AND now()"); got != 1 {
+		t.Error("ingest_state.started_at is not the time of the migration")
+	}
 
 	// A second start changes nothing.
 	if err := Migrate(t.Context(), pool, migrations.Files, discardLogger()); err != nil {

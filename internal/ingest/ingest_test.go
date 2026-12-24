@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -30,26 +31,31 @@ import (
 
 // inboundEmail is one message the test BunMail holds.
 type inboundEmail struct {
+	id         string
 	recipients []string
 	raw        []byte
+	receivedAt time.Time
 }
 
 // system is everything one test needs.
 type system struct {
 	service *Service
+	catchUp *CatchUp
 	pool    *pgxpool.Pool
 	blobDir string
 	logs    *bytes.Buffer
 
 	mutex sync.Mutex
-	inbox map[string]inboundEmail
+	inbox []inboundEmail
 	// rawFetches counts the downloads of a message.
 	rawFetches int
+	// down makes BunMail answer 503 to the download of this message.
+	down string
 }
 
 func newSystem(t *testing.T, catchAll string) *system {
 	t.Helper()
-	s := &system{blobDir: t.TempDir(), logs: &bytes.Buffer{}, inbox: map[string]inboundEmail{}}
+	s := &system{blobDir: t.TempDir(), logs: &bytes.Buffer{}}
 
 	pool, err := db.Open(t.Context(), dbtest.NewDatabase(t))
 	if err != nil {
@@ -74,38 +80,86 @@ func newSystem(t *testing.T, catchAll string) *system {
 	s.service = NewService(client, users.NewService(users.NewStore(pool)),
 		messages.NewService(messages.NewStore(pool), blobs),
 		Options{QueueSize: 10, CatchAll: catchAll}, slog.New(slog.NewJSONHandler(s.logs, nil)))
+	s.catchUp = NewCatchUp(s.service, client, NewStore(pool), time.Minute)
 	return s
 }
 
-// serveBunMail answers like GET /api/v1/inbound/:id and /:id/raw.
+// serveBunMail answers like GET /api/v1/inbound, /inbound/:id and /:id/raw.
 func (s *system) serveBunMail(w http.ResponseWriter, r *http.Request) {
 	s.mutex.Lock()
 	defer s.mutex.Unlock()
+	if r.URL.Path == "/api/v1/inbound" {
+		s.serveList(w, r)
+		return
+	}
 	id, isRaw := strings.CutSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/inbound/"), "/raw")
-	email, ok := s.inbox[id]
+	index := slices.IndexFunc(s.inbox, func(e inboundEmail) bool { return e.id == id })
 	switch {
-	case !ok:
+	case index < 0:
 		w.WriteHeader(http.StatusNotFound)
+	case isRaw && s.down == id:
+		w.WriteHeader(http.StatusServiceUnavailable)
 	case isRaw:
 		s.rawFetches++
 		w.Header().Set("Content-Type", "message/rfc822")
-		w.Write(email.raw)
+		w.Write(s.inbox[index].raw)
 	default:
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]any{"success": true, "data": map[string]any{
-			"id": id, "envelopeRecipients": email.recipients, "receivedAt": "2026-12-24T13:37:00.000Z",
-			// What the sender wrote. It must not matter.
-			"to": "bob@example.com", "from": "sender-marker@example.net", "subject": "subject-marker",
-		}})
+		json.NewEncoder(w).Encode(map[string]any{"success": true, "data": s.inbox[index].asJSON()})
 	}
+}
+
+// serveList answers in the order the messages were added.
+func (s *system) serveList(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+	left := s.inbox
+	if after := query.Get("after"); after != "" {
+		left = left[slices.IndexFunc(left, func(e inboundEmail) bool { return e.id == after })+1:]
+	} else if since, err := time.Parse(time.RFC3339, query.Get("since")); err == nil {
+		for len(left) > 0 && !left[0].receivedAt.After(since) {
+			left = left[1:]
+		}
+	}
+	limit, err := strconv.Atoi(query.Get("limit"))
+	if err != nil {
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		return
+	}
+	var next any
+	if len(left) > limit {
+		left = left[:limit]
+		next = left[limit-1].id
+	}
+	data := []any{}
+	for _, email := range left {
+		data = append(data, email.asJSON())
+	}
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]any{
+		"success": true, "data": data, "pagination": map[string]any{"limit": limit, "nextAfter": next},
+	})
+}
+
+func (e *inboundEmail) asJSON() map[string]any {
+	return map[string]any{
+		"id": e.id, "envelopeRecipients": e.recipients, "receivedAt": e.receivedAt,
+		// What the sender wrote. It must not matter.
+		"to": "bob@example.com", "from": "sender-marker@example.net", "subject": "subject-marker",
+	}
+}
+
+// arrive puts a message into BunMail without telling the service.
+func (s *system) arrive(id string, raw []byte, receivedAt time.Time, recipients ...string) {
+	s.mutex.Lock()
+	defer s.mutex.Unlock()
+	s.inbox = slices.DeleteFunc(s.inbox, func(e inboundEmail) bool { return e.id == id })
+	s.inbox = append(s.inbox, inboundEmail{id: id, recipients: recipients, raw: raw, receivedAt: receivedAt})
 }
 
 // receive puts a message into BunMail and ingests it.
 func (s *system) receive(t *testing.T, id string, raw []byte, recipients ...string) {
 	t.Helper()
-	s.mutex.Lock()
-	s.inbox[id] = inboundEmail{recipients: recipients, raw: raw}
-	s.mutex.Unlock()
+	s.arrive(id, raw, time.Date(2026, 12, 24, 13, 37, 0, 0, time.UTC), recipients...)
 	if err := s.service.Ingest(t.Context(), id); err != nil {
 		t.Fatalf("Ingest(%s) error = %v", id, err)
 	}
@@ -312,4 +366,119 @@ func TestIngestForADisabledUser(t *testing.T) {
 	s.addUser(t, alice, "disabled")
 	s.receive(t, "inb_1", []byte("Subject: hi\r\n\r\n"), alice)
 	s.wantMail(t, alice, "inb_1")
+}
+
+// installedAt makes the service look as if it was installed at the given time.
+func (s *system) installedAt(t *testing.T, installed time.Time) {
+	t.Helper()
+	if _, err := s.pool.Exec(t.Context(), "UPDATE ingest_state SET started_at = $1", installed); err != nil {
+		t.Fatalf("set installation time: %v", err)
+	}
+}
+
+func (s *system) wantReached(t *testing.T, want time.Time) {
+	t.Helper()
+	_, got, err := s.catchUp.position.CatchUpPosition(t.Context())
+	if err != nil || !got.Equal(want) {
+		t.Errorf("CatchUpPosition() = %v, %v, want %v", got, err, want)
+	}
+}
+
+func TestCatchUpFindsMissedMail(t *testing.T) {
+	t.Parallel()
+
+	s := newSystem(t, "")
+	s.addUser(t, alice, "active")
+	s.addUser(t, bob, "active")
+	raw := []byte("Subject: hi\r\n\r\n")
+	installed := time.Now().Add(-48 * time.Hour).Truncate(time.Millisecond)
+	s.installedAt(t, installed)
+
+	// One before the installation, one the webhook brought, more than two
+	// pages that it did not, and one for nobody.
+	s.arrive("inb_old", raw, installed.Add(-time.Minute), alice)
+	s.arrive("inb_known", raw, installed.Add(time.Minute), alice)
+	if err := s.service.Ingest(t.Context(), "inb_known"); err != nil {
+		t.Fatalf("Ingest() error = %v", err)
+	}
+	want := []string{"inb_known"}
+	for i := range 2*catchUpPageSize + 3 {
+		id := "inb_missed" + strconv.Itoa(i)
+		s.arrive(id, raw, installed.Add(time.Hour), alice)
+		want = append(want, id)
+	}
+	last := installed.Add(2 * time.Hour)
+	s.arrive("inb_stranger", raw, last, "nobody@example.com")
+	s.logs.Reset()
+
+	s.catchUp.runOnce(t.Context())
+	s.wantMail(t, alice, want...)
+	s.wantMail(t, bob)
+	s.wantReached(t, last)
+	if !strings.Contains(s.logs.String(), `"msg":"catch-up finished","seen":25,"ingested":23,"skipped":2,"failed":0`) {
+		t.Errorf("log = %s, want the counts of the run", s.logs)
+	}
+
+	// Again, as the same process and after a restart. The deleted message stays
+	// deleted, and a message with an earlier time that shows up late is found.
+	if _, err := s.pool.Exec(t.Context(), "DELETE FROM messages WHERE bunmail_inbound_id = 'inb_missed22'"); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	want = want[:len(want)-1]
+	downloads := s.rawFetches
+	s.catchUp.runOnce(t.Context())
+	s.catchUp = NewCatchUp(s.service, s.catchUp.received, s.catchUp.position, time.Minute)
+	s.catchUp.runOnce(t.Context())
+	s.wantMail(t, alice, want...)
+	if s.rawFetches != downloads {
+		t.Errorf("%d more downloads, want none", s.rawFetches-downloads)
+	}
+
+	s.mutex.Lock()
+	s.inbox = slices.Insert(s.inbox, len(s.inbox)-1, inboundEmail{id: "inb_late", recipients: []string{alice}, raw: raw, receivedAt: last.Add(-30 * time.Minute)})
+	s.mutex.Unlock()
+	s.catchUp.runOnce(t.Context())
+	s.wantMail(t, alice, append(want, "inb_late")...)
+	s.wantReached(t, last)
+}
+
+func TestCatchUpContinuesAfterAFailure(t *testing.T) {
+	t.Parallel()
+
+	s := newSystem(t, "")
+	s.addUser(t, alice, "active")
+	raw := []byte("Subject: hi\r\n\r\n")
+	installed := time.Now().Add(-48 * time.Hour).Truncate(time.Millisecond)
+	s.installedAt(t, installed)
+	var ids []string
+	for i := range catchUpPageSize + 5 {
+		ids = append(ids, "inb_"+strconv.Itoa(i))
+		s.arrive(ids[i], raw, installed.Add(time.Duration(i+1)*2*time.Hour), alice)
+	}
+
+	s.down = ids[catchUpPageSize+2]
+	s.catchUp.runOnce(t.Context())
+	s.wantMail(t, alice, ids[:catchUpPageSize+2]...)
+	s.wantReached(t, installed.Add(catchUpPageSize*2*time.Hour))
+	if !strings.Contains(s.logs.String(), `"msg":"catch-up stopped early`) || !strings.Contains(s.logs.String(), s.down) {
+		t.Errorf("log = %s, want the failure with the id", s.logs)
+	}
+
+	s.down = ""
+	s.catchUp.runOnce(t.Context())
+	s.wantMail(t, alice, ids...)
+}
+
+// The first pages of a run lie in the overlap, before the position.
+func TestCatchUpPositionNeverMovesBack(t *testing.T) {
+	t.Parallel()
+
+	s := newSystem(t, "")
+	reached := time.Now().Truncate(time.Millisecond)
+	for _, at := range []time.Time{reached, reached.Add(-time.Minute)} {
+		if err := s.catchUp.position.SaveCatchUpPosition(t.Context(), at); err != nil {
+			t.Fatalf("SaveCatchUpPosition() error = %v", err)
+		}
+	}
+	s.wantReached(t, reached)
 }

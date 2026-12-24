@@ -1,0 +1,5 @@
+kind: Added
+body: 'Mail the webhook missed is found: at startup and every 5 minutes (`INGEST_CATCHUP_INTERVAL_SECONDS`), `mailboxd` reads BunMail''s list and stores what is not there yet. Mail from before the installation is not imported.'
+time: 2026-12-24T14:47:50.093643+01:00
+custom:
+    Issue: "24"

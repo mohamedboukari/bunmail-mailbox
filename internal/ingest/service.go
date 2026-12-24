@@ -53,7 +53,7 @@ type Options struct {
 //
 // The queue lives in memory. An event that is still queued when the process
 // stops, or whose attempts all failed, is not lost for good: BunMail keeps the
-// message, and the catch-up poll (#24) finds it.
+// message, and CatchUp finds it.
 type Service struct {
 	bunMail  BunMail
 	users    Users
@@ -108,29 +108,27 @@ func (s *Service) Run(ctx context.Context) {
 // ingestWithRetries tries one message until it is stored, the failure is
 // final or the attempts are used up. Every way out logs once.
 func (s *Service) ingestWithRetries(ctx context.Context, id string) {
-	for attempt := 1; ; attempt++ {
-		err := s.Ingest(ctx, id)
-		if err == nil {
-			return
-		}
-		if ctx.Err() != nil {
-			s.logger.WarnContext(ctx, "ingest interrupted by shutdown", "inbound_email_id", id)
-			return
-		}
-		if errors.Is(err, bunmail.ErrNotFound) {
-			// Trashed or deleted in BunMail since the event.
-			s.logger.WarnContext(ctx, "message is no longer in bunmail", "inbound_email_id", id)
-			return
-		}
-		if isFinal(err) || attempt > len(s.options.RetryWaits) {
-			s.logger.ErrorContext(ctx, "message not ingested",
-				"inbound_email_id", id, "attempts", attempt, "error", err)
-			return
+	attempts, err := s.withRetries(ctx, s.logger.With("inbound_email_id", id), func() error {
+		return s.Ingest(ctx, id)
+	})
+	if err != nil {
+		s.logFailure(ctx, id, attempts, err)
+	}
+}
+
+// withRetries calls work until it succeeds, its failure is final or the
+// attempts are used up. It returns the last error and how many attempts there
+// were. Only the failures it tries again are logged here.
+func (s *Service) withRetries(ctx context.Context, logger *slog.Logger, work func() error) (attempts int, err error) {
+	for attempts = 1; ; attempts++ {
+		err = work()
+		if err == nil || ctx.Err() != nil || isFinal(err) || attempts > len(s.options.RetryWaits) {
+			return attempts, err
 		}
 
-		wait := retryWait(err, s.options.RetryWaits[attempt-1])
-		s.logger.WarnContext(ctx, "ingest failed, will retry",
-			"inbound_email_id", id, "attempt", attempt, "retry_in_ms", wait.Milliseconds(), "error", err)
+		wait := retryWait(err, s.options.RetryWaits[attempts-1])
+		logger.WarnContext(ctx, "ingest failed, will retry",
+			"attempt", attempts, "retry_in_ms", wait.Milliseconds(), "error", err)
 		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
@@ -140,9 +138,33 @@ func (s *Service) ingestWithRetries(ctx context.Context, id string) {
 	}
 }
 
-// isFinal reports an error that another attempt cannot fix.
+// logFailure says why a message was not stored.
+func (s *Service) logFailure(ctx context.Context, id string, attempts int, err error) {
+	switch {
+	case ctx.Err() != nil:
+		s.logger.WarnContext(ctx, "ingest interrupted by shutdown", "inbound_email_id", id)
+	case errors.Is(err, bunmail.ErrNotFound):
+		// Trashed or deleted in BunMail since it was announced or listed.
+		s.logger.WarnContext(ctx, "message is no longer in bunmail", "inbound_email_id", id)
+	default:
+		s.logger.ErrorContext(ctx, "message not ingested",
+			"inbound_email_id", id, "attempts", attempts, "error", err)
+	}
+}
+
+// isFinal reports an error that another attempt cannot fix. An error for
+// several users is final only when each of them is: one user without an INBOX
+// must not cost the others their next attempt.
 func isFinal(err error) bool {
-	for _, final := range []error{bunmail.ErrTooLarge, bunmail.ErrInvalidID, bunmail.ErrRefused, messages.ErrNoInbox} {
+	if joined, ok := errors.AsType[interface {
+		error
+		Unwrap() []error
+	}](err); ok {
+		return !slices.ContainsFunc(joined.Unwrap(), func(err error) bool { return !isFinal(err) })
+	}
+	for _, final := range []error{
+		bunmail.ErrNotFound, bunmail.ErrTooLarge, bunmail.ErrInvalidID, bunmail.ErrRefused, messages.ErrNoInbox,
+	} {
 		if errors.Is(err, final) {
 			return true
 		}
@@ -169,37 +191,63 @@ func (s *Service) Ingest(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	userIDs, ignored, err := s.route(ctx, message.EnvelopeRecipients)
+	result, err := s.deliver(ctx, &message)
 	if err != nil {
 		return err
 	}
-	missing, err := s.messages.NotIngested(ctx, id, userIDs)
+	s.logDelivery(ctx, id, &result, started)
+	return nil
+}
+
+// delivery is what became of one message.
+type delivery struct {
+	// stored is how many users got a new copy.
+	stored int
+	// alreadyStored is how many users had received it before.
+	alreadyStored int
+	// ignored holds the redacted recipients without a mailbox.
+	ignored []string
+	// size is the size of the message, or 0 when it was not downloaded.
+	size int
+}
+
+// deliver stores a message for the recipients who never received it.
+func (s *Service) deliver(ctx context.Context, message *bunmail.Message) (delivery, error) {
+	userIDs, ignored, err := s.route(ctx, message.EnvelopeRecipients)
 	if err != nil {
-		return err
+		return delivery{}, err
+	}
+	missing, err := s.messages.NotIngested(ctx, message.ID, userIDs)
+	if err != nil {
+		return delivery{}, err
 	}
 
 	// The message itself is only fetched when someone still needs it.
-	var stored, size int
+	result := delivery{ignored: ignored}
 	if len(missing) > 0 {
-		raw, err := s.bunMail.RawMessage(ctx, id)
+		raw, err := s.bunMail.RawMessage(ctx, message.ID)
 		if err != nil {
-			return err
+			return delivery{}, err
 		}
-		size = len(raw)
-		if stored, err = s.messages.Receive(ctx, id, message.ReceivedAt, raw, missing); err != nil {
-			return fmt.Errorf("stored for %d of %d users: %w", stored, len(missing), err)
+		result.size = len(raw)
+		if result.stored, err = s.messages.Receive(ctx, message.ID, message.ReceivedAt, raw, missing); err != nil {
+			return delivery{}, fmt.Errorf("stored for %d of %d users: %w", result.stored, len(missing), err)
 		}
 	}
+	result.alreadyStored = len(userIDs) - result.stored
+	return result, nil
+}
 
+// logDelivery logs the outcome of a message that needs no other attempt.
+func (s *Service) logDelivery(ctx context.Context, id string, result *delivery, started time.Time) {
 	s.logger.InfoContext(ctx, "message ingested",
 		"inbound_email_id", id,
-		"stored", stored,
-		"already_stored", len(userIDs)-stored,
-		"without_mailbox", ignored,
-		"size", size,
+		"stored", result.stored,
+		"already_stored", result.alreadyStored,
+		"without_mailbox", result.ignored,
+		"size", result.size,
 		"duration_ms", time.Since(started).Milliseconds(),
 	)
-	return nil
 }
 
 // route turns the envelope recipients into the users who get the message, each
