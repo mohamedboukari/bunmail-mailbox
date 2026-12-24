@@ -114,7 +114,7 @@ func admin(ctx context.Context, args []string, lookup config.LookupFunc, stdout,
 		return fail(failureExit, "%v", err)
 	}
 
-	service := users.NewService(users.NewStore(pool), mailboxes.NewService(mailboxes.NewStore()))
+	service := users.NewService(users.NewStore(pool), mailboxes.NewService(mailboxes.NewStore(pool)))
 	if err := command.run(ctx, service, args, stdout); err != nil {
 		return fail(failureExit, "%v", err)
 	}

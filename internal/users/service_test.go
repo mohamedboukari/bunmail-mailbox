@@ -32,7 +32,7 @@ func newTestService(t *testing.T) (*Service, *pgxpool.Pool) {
 	if err := db.Migrate(t.Context(), pool, migrations.Files, slog.New(slog.DiscardHandler)); err != nil {
 		t.Fatalf("Migrate() error = %v", err)
 	}
-	return NewService(NewStore(pool), mailboxes.NewService(mailboxes.NewStore())), pool
+	return NewService(NewStore(pool), mailboxes.NewService(mailboxes.NewStore(pool))), pool
 }
 
 const (

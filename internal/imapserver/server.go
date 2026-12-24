@@ -13,6 +13,7 @@ import (
 	"github.com/emersion/go-imap/v2"
 	goimap "github.com/emersion/go-imap/v2/imapserver"
 
+	"github.com/mohamedboukari/bunmail-mailbox/internal/mailboxes"
 	"github.com/mohamedboukari/bunmail-mailbox/internal/users"
 )
 
@@ -34,9 +35,18 @@ type Accounts interface {
 	LoginActive(ctx context.Context, login users.Login) (bool, error)
 }
 
+// Folders is what the server needs from the mailboxes service.
+type Folders interface {
+	List(ctx context.Context, userID int64) ([]mailboxes.Mailbox, error)
+	// Status returns mailboxes.ErrNoMailbox for a name that is no folder of
+	// this user.
+	Status(ctx context.Context, userID int64, name string) (mailboxes.Status, error)
+}
+
 // Server is the IMAP server.
 type Server struct {
 	accounts Accounts
+	folders  Folders
 	tls      *tls.Config
 	// slots holds one item for each open connection.
 	slots  chan struct{}
@@ -45,13 +55,14 @@ type Server struct {
 
 // NewServer returns a Server with the certificate in the two PEM files. It
 // fails when they cannot be used, because there is no unencrypted IMAP.
-func NewServer(certFile, keyFile string, accounts Accounts, logger *slog.Logger) (*Server, error) {
+func NewServer(certFile, keyFile string, accounts Accounts, folders Folders, logger *slog.Logger) (*Server, error) {
 	certificate, err := loadCertificate(certFile, keyFile, logger)
 	if err != nil {
 		return nil, err
 	}
 	return &Server{
 		accounts: accounts,
+		folders:  folders,
 		tls:      &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: certificate.get},
 		slots:    make(chan struct{}, maxConnections),
 		logger:   logger,
@@ -79,7 +90,8 @@ func (s *Server) Serve(ctx context.Context, plain net.Listener) error {
 		NewSession: func(conn *goimap.Conn) (goimap.Session, *goimap.GreetingData, error) {
 			return s.newSession(serving, conn), nil, nil
 		},
-		Caps:   imap.CapSet{imap.CapIMAP4rev1: {}},
+		// SPECIAL-USE and CHILDREN are what List adds to a folder.
+		Caps:   imap.CapSet{imap.CapIMAP4rev1: {}, imap.CapSpecialUse: {}, imap.CapChildren: {}},
 		Logger: libraryLogger{s.logger},
 	})
 	// It returns after a stop, whose reason this does not replace.

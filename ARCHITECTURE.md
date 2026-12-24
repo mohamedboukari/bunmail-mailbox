@@ -2,7 +2,7 @@
 
 How bunmail-mailbox is built and how it fits next to BunMail. The full design rationale, IMAP feature phases and milestones are in [docs/plan.md](docs/plan.md); this file describes the structure the code follows.
 
-> **Status:** `cmd/mailboxd` receives mail: it takes BunMail's webhook, looks for mail the webhook missed, and stores each message for its recipients. Accounts and app passwords are managed with the `mailboxd user` and `mailboxd app-password` commands. Mail apps can connect and log in over IMAP; folders and reading follow. The spam check and `internal/middleware` are planned and land with their milestones.
+> **Status:** `cmd/mailboxd` receives mail: it takes BunMail's webhook, looks for mail the webhook missed, and stores each message for its recipients. Accounts and app passwords are managed with the `mailboxd user` and `mailboxd app-password` commands. Mail apps can log in over IMAP and see their folders; reading messages follows. The spam check and `internal/middleware` are planned and land with their milestones.
 
 ## Components
 
@@ -97,6 +97,8 @@ Mail apps connect to port 993 (implicit TLS), log in with the address and an app
 - **Limits:** 1,000 connections at once, 10 seconds to start encryption, 1 minute to log in, 30 seconds of work for one command, and the library's own limits on silence and on the length of a command. Limits per IP address and the lockout are planned (#13).
 - **A session ends with its login.** Once a minute an open session checks that its user is active and its app password is not revoked. When the database cannot be asked, the session goes on.
 - **A login that could not be checked** is answered with `UNAVAILABLE`, not with "wrong password", so a mail app does not ask for a new one.
+- **Folders:** `LIST`, `LSUB`, `STATUS`, `SELECT` and `EXAMINE`, with `/` between levels. The role of a folder (`\Sent`, `\Trash`, ...) is always listed, because many mail apps never ask for it. Every folder counts as subscribed, and hiding one is refused. `EXAMINE` opens a folder read-only; the library does not enforce that, so the session remembers it and each command that writes has to check it.
+- **A folder of another user does not exist:** the lookup takes the user of the login, and the answer is the same as for a name nobody has.
 - **On a stop** every client gets a `BYE` and has 3 seconds to take it.
 - **`go-imap` is a beta**, pinned to an exact version. Only `internal/imapserver` uses it. What the library does not do is done there: the limits before the login, waiting for sessions at a stop, and a context for each command.
 
@@ -128,7 +130,7 @@ internal/
   messages/    service.go, store.go, blobs.go (raw bytes on disk), types.go
   ingest/      handler.go, service.go, catchup.go, store.go
   bunmail/     client.go, inbound.go, sending_keys.go, shorten.go, types.go
-  imapserver/  server.go, listener.go (limits, TLS), certificate.go (reload), session.go, unavailable.go, logger.go
+  imapserver/  server.go, listener.go (limits, TLS), certificate.go (reload), session.go, folders.go, unavailable.go, logger.go
   middleware/  throttle.go, context.go
   logx/        redact.go, context.go
 migrations/                     SQL migrations (NNNN_name.sql) and migrations.go, which embeds them
