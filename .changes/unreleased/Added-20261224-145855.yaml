@@ -1,0 +1,5 @@
+kind: Added
+body: 'Accounts for people to log in with: a user gets the standard folders, and each device its own app password that is shown once, stored as an argon2id hash and can be revoked. The commands to manage them follow.'
+time: 2026-12-24T14:58:55.032953+01:00
+custom:
+    Issue: "7"

@@ -30,7 +30,7 @@ What bunmail-mailbox protects, from whom, and how. Update this file in the same 
 
 | # | Threat | Mitigation | State |
 | --- | --- | --- | --- |
-| T1 | **Credential stuffing / brute force** on IMAP LOGIN | argon2id hashes, constant-time compare, lockout per IP and per account, app passwords per device (revocable), uniform error for unknown user and bad password | Planned (M2) |
+| T1 | **Credential stuffing / brute force** on IMAP LOGIN | argon2id hashes, constant-time compare, lockout per IP and per account, app passwords per device (revocable), uniform error and equal work for unknown user and bad password, at most 4 hashes at once | Password check in place; lockout and login planned (M2) |
 | T2 | **Plaintext credential capture** | IMAP on 993 with implicit TLS only; no port 143, no STARTTLS downgrade, no plaintext LOGIN. Config refuses to boot without a certificate and key | Config guard in place; listener planned (M2) |
 | T3 | **Cross-user access** (a session reads, flags or appends to another user's mailbox) | Every store query filters on the authenticated user id; mailbox and message ids are never trusted from the client without that filter; tests try cross-user access and must fail | Planned (M1, M2) |
 | T4 | **Webhook forgery or replay** (injecting mail into a mailbox) | Verify BunMail's HMAC signature (constant-time) and timestamp window first, before parsing; body capped at 64 KiB; an accepted signature is refused a second time within the window; the response never says why a request was refused; webhook port never published; de-duplication on the BunMail inbound id | In place |

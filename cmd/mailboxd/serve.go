@@ -15,6 +15,7 @@ import (
 	"github.com/mohamedboukari/bunmail-mailbox/internal/bunmail"
 	"github.com/mohamedboukari/bunmail-mailbox/internal/config"
 	"github.com/mohamedboukari/bunmail-mailbox/internal/ingest"
+	"github.com/mohamedboukari/bunmail-mailbox/internal/mailboxes"
 	"github.com/mohamedboukari/bunmail-mailbox/internal/messages"
 	"github.com/mohamedboukari/bunmail-mailbox/internal/users"
 )
@@ -56,7 +57,7 @@ func serve(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, logger *
 	}
 	ingestService := ingest.NewService(
 		bunMail,
-		users.NewService(users.NewStore(pool)),
+		users.NewService(users.NewStore(pool), mailboxes.NewService(mailboxes.NewStore())),
 		messages.NewService(messages.NewStore(pool), blobs),
 		ingest.Options{
 			QueueSize:  ingestQueueSize,

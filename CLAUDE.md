@@ -24,7 +24,7 @@ The full design, data model, IMAP feature phases and milestones are in `docs/pla
 - **Language:** Go (latest stable)
 - **IMAP:** [`github.com/emersion/go-imap/v2`](https://github.com/emersion/go-imap) (`imapserver` package); we write the storage backend and auth
 - **Database:** PostgreSQL through [`github.com/jackc/pgx/v5`](https://github.com/jackc/pgx) (`pgxpool`); migrations are SQL files in `migrations/`, embedded and applied at startup by `internal/db` (see `docs/decisions/0001-postgres-driver-and-migrations.md`)
-- **Passwords:** argon2id (`golang.org/x/crypto/argon2`)
+- **Passwords:** app passwords only, argon2id (`golang.org/x/crypto/argon2`); no main account password until a web page needs one
 - **Logging:** `log/slog`, JSON output
 - **Deploy:** one static binary in a Docker image, next to BunMail
 - **Requires:** BunMail 0.15.0 or later (exact raw messages and their envelope recipients, a catch-up cursor, trusted internal webhook hosts)

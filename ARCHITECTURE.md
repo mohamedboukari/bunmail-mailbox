@@ -2,7 +2,7 @@
 
 How bunmail-mailbox is built and how it fits next to BunMail. The full design rationale, IMAP feature phases and milestones are in [docs/plan.md](docs/plan.md); this file describes the structure the code follows.
 
-> **Status:** `cmd/mailboxd` receives mail: it takes BunMail's webhook, looks for mail the webhook missed, and stores each message for its recipients. The spam check, account management, the IMAP server and `internal/middleware` are planned and land with their milestones.
+> **Status:** `cmd/mailboxd` receives mail: it takes BunMail's webhook, looks for mail the webhook missed, and stores each message for its recipients. Accounts and app passwords exist in `internal/users`, without a command to manage them yet. The spam check, the IMAP server and `internal/middleware` are planned and land with their milestones.
 
 ## Components
 
@@ -11,7 +11,7 @@ How bunmail-mailbox is built and how it fits next to BunMail. The full design ra
 | Entry point | `cmd/mailboxd` | Loads config, wires the packages, handles graceful shutdown |
 | Config | `internal/config` | Reads and validates the environment; refuses to boot on a bad value |
 | IMAP server | `internal/imapserver` | Thin adapter over `go-imap/v2`'s `imapserver`: protocol in, service calls out. No SQL, no business logic |
-| Users | `internal/users` | Accounts, argon2id passwords, app passwords, per-user BunMail sending keys |
+| Users | `internal/users` | Accounts, app passwords (argon2id), login check, per-user BunMail sending keys (planned, #14) |
 | Mailboxes | `internal/mailboxes` | Folders, SPECIAL-USE, UIDVALIDITY, UID allocation, flags |
 | Messages | `internal/messages` | Metadata, de-duplication, and the blob store: raw RFC 822 bytes on disk named by sha256 (stored byte for byte, shared by every copy) |
 | Ingest | `internal/ingest` | BunMail `email.received` webhook and catch-up poll: verify HMAC, fetch raw, spam check (rspamd), store per envelope recipient |
@@ -93,6 +93,17 @@ A refused request gets a bare status code. The reason is logged at `warn` with t
 
 Mail apps connect to port 993 (implicit TLS), log in with the address and an app password, and use IMAP commands that `imapserver` maps to service calls. Every query is scoped to the authenticated user.
 
+### Accounts and logins
+
+`internal/users` creates accounts and checks logins. There is no open signup, and no main account password: mail apps only use app passwords, so nothing would check one before there is a web page.
+
+- **Creating a user** also creates `INBOX`, `Sent`, `Drafts`, `Trash`, `Junk` and `Archive` (`internal/mailboxes`) in the same transaction, so a user without an `INBOX` never exists.
+- **An app password** has 20 characters in groups of 4 and is made by the service, one per device. It is shown once. Capitals, missing dashes and the letters o, i and l for 0 and 1 are accepted when it is typed.
+- **The first group is a label, not a secret.** It is stored as it is and finds the one row to check, so a login costs one hash however many devices a user has. The other 16 characters are 80 random bits, stored as an argon2id hash (19 MiB, 2 passes, 1 thread) that carries its own costs, so they can be raised later.
+- **A refused login says nothing.** An unknown address, a wrong or revoked password and a disabled user get the same error after the same query and one hash. A database that is down is another error, so a mail app does not ask for a new password.
+- **At most 4 hashes run at once** (76 MiB); other logins wait. The lockout after failed logins is planned (#13).
+- **Disabling** a user stops logins and keeps their mail and app passwords. **Deleting** one removes both for good; the files of the messages stay in the blob store until the sweep (#40).
+
 ### Sending
 
 Mail apps send through BunMail's SMTP submission (465 or 587), authenticated with a per-user BunMail API key restricted to the user's own address. bunmail-mailbox creates that key at user creation through BunMail's API. Phase 2 may add its own submission port that relays to BunMail (see docs/plan.md, section 6).
@@ -133,8 +144,8 @@ Created by the files in `migrations/`. Every id is a `bigint` identity column un
 
 | Table | Columns | Constraints |
 | --- | --- | --- |
-| `users` | `id`, `address`, `password_hash` (argon2id), `status` (`active` or `disabled`), `created_at` | `address` unique and stored lowercase |
-| `app_passwords` | `id`, `user_id`, `name`, `password_hash` (argon2id), `created_at`, `last_used_at`, `revoked_at` | `user_id` references `users`, on delete cascade. A revoked password keeps its row |
+| `users` | `id`, `address`, `status` (`active` or `disabled`), `created_at` | `address` unique and stored lowercase |
+| `app_passwords` | `id`, `user_id`, `name`, `label`, `password_hash` (argon2id), `created_at`, `last_used_at`, `revoked_at` | `user_id` references `users`, on delete cascade. Unique (`user_id`, `label`), and (`user_id`, `name`) among the live ones. A revoked password keeps its row and gives its name free |
 | `mailboxes` | `id`, `user_id`, `name`, `special_use` (`\Sent`, `\Drafts`, `\Trash`, `\Junk`, `\Archive` or null), `uid_validity`, `next_uid`, `highest_modseq`, `created_at` | `user_id` references `users`, on delete cascade. Unique (`user_id`, `name`); INBOX is only stored in capitals, because IMAP treats it as case-insensitive; at most one mailbox per user and special use. `uid_validity` and `next_uid` between 1 and 4294967295 |
 | `message_blobs` | `sha256` (`bytea`, 32 bytes, the primary key), `size`, `storage_key`, `created_at` | `storage_key` unique. The bytes live in the blob store on disk, never decoded or normalised |
 | `messages` | `id`, `user_id`, `mailbox_id`, `uid`, `blob_id`, `bunmail_inbound_id` (null for APPENDed mail), `size`, `internal_date`, `flags` (`text[]`: system flags and keywords), `modseq` | (`mailbox_id`, `user_id`) references `mailboxes`, on delete cascade. `blob_id` references `message_blobs`, on delete **restrict**. Unique (`mailbox_id`, `uid`). Unique (`user_id`, `bunmail_inbound_id`) where the id is not null |
