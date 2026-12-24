@@ -18,6 +18,8 @@ func TestRun(t *testing.T) {
 		"DATABASE_URL": "postgres://mailbox:pw@127.0.0.1:1/mailbox?sslmode=disable",
 		// Long enough for the length check, and plainly not a real secret.
 		"BUNMAIL_WEBHOOK_SECRET": "test-webhook-secret-not-a-real-one-0000",
+		"BUNMAIL_URL":            "http://127.0.0.1:1",
+		"BUNMAIL_API_KEY":        "test-bunmail-key-not-a-real-one-0000000",
 	}
 
 	tests := []struct {

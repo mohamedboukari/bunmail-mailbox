@@ -27,7 +27,7 @@ The full design, data model, IMAP feature phases and milestones are in `docs/pla
 - **Passwords:** argon2id (`golang.org/x/crypto/argon2`)
 - **Logging:** `log/slog`, JSON output
 - **Deploy:** one static binary in a Docker image, next to BunMail
-- **Requires:** BunMail 0.14.0 or later (exact raw message storage, BunMail #493)
+- **Requires:** BunMail 0.15.0 or later (exact raw messages and their envelope recipients, a catch-up cursor, trusted internal webhook hosts)
 
 ## Development commands
 
@@ -67,6 +67,7 @@ Ingest (internal/ingest: BunMail webhook → raw fetch → store per user)
 
 - **Features** (`internal/<feature>/`): one package per feature (`users`, `mailboxes`, `messages`, `ingest`). Business logic sits in `service.go`; SQL sits in `store.go`. See Feature layout below.
 - **IMAP** (`internal/imapserver/`): translates IMAP commands to service calls. No business logic and no SQL here.
+- **BunMail client** (`internal/bunmail/`): the only code that calls BunMail's API. Its own package because both `ingest` and `users` need it, and `ingest` uses `users`.
 - **Middleware** (`internal/middleware/`): login throttling and request or session context.
 - **Database** (`internal/db/` and `migrations/`): connection pool, migration runner, SQL migrations.
 - **Config** (`internal/config/`): env parsing and validation; the service refuses to boot on a bad value.
@@ -83,7 +84,8 @@ internal/
   users/       service.go, store.go, password.go (argon2id), types.go
   mailboxes/   service.go, store.go, types.go       (folders, UIDs, flags)
   messages/    service.go, store.go, types.go       (raw bytes, blobs)
-  ingest/      handler.go (webhook, thin), service.go, bunmail_client.go
+  ingest/      handler.go (webhook, thin), service.go
+  bunmail/     client.go, inbound.go, sending_keys.go (BunMail API client)
   imapserver/  server.go, session.go, ...           (thin adapter over go-imap v2)
   middleware/  throttle.go, context.go
   logx/        redact.go, context.go

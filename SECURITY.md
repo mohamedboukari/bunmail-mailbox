@@ -33,7 +33,7 @@ The project is pre-1.0. Only the latest released minor version receives security
 | older `0.x`     | No        |
 | unreleased main | Best effort |
 
-bunmail-mailbox requires BunMail 0.14.0 or later. A vulnerability in BunMail itself belongs in [BunMail's own advisories](https://github.com/mohamedboukari/bunmail/security/advisories/new).
+bunmail-mailbox requires BunMail 0.15.0 or later. A vulnerability in BunMail itself belongs in [BunMail's own advisories](https://github.com/mohamedboukari/bunmail/security/advisories/new).
 
 ## Scope
 
