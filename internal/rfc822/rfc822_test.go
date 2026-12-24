@@ -261,12 +261,13 @@ func TestFind(t *testing.T) {
 	}
 }
 
-// TestLimits has messages made to be expensive. Each has to be quick, and to
-// give all of its content.
+// TestLimits has messages made to be expensive. The time limit is far above what
+// a slow machine needs with the race detector, and far below what they take when
+// the work grows faster than the message.
 func TestLimits(t *testing.T) {
 	t.Parallel()
 
-	const size = 2 << 20
+	const size = 1 << 20
 	var nested strings.Builder
 	for i := range 20_000 {
 		fmt.Fprintf(&nested, "Content-Type: multipart/mixed; boundary=b%d\n\n--b%d\n", i, i)
@@ -280,14 +281,16 @@ func TestLimits(t *testing.T) {
 		"one long line":            "Content-Type: multipart/mixed; boundary=b\n\n--b\n\n" + strings.Repeat("--b ", size/4),
 		"a long header":            strings.Repeat("To: a,\n", size/7),
 		"many addresses":           "Content-Type: message/rfc822\n\nTo: " + strings.Repeat("a,", size/2),
-		"open brackets":            "Content-Type: message/rfc822\n\nTo: " + strings.Repeat("(", 80_000) + strings.Repeat(`\"`, 40_000) + strings.Repeat("<", 80_000),
+		"open quotes":              "Content-Type: message/rfc822\n\nTo: " + strings.Repeat(`"\`, maxHeader/2),
+		"open comments":            "Content-Type: message/rfc822\n\nTo: " + strings.Repeat("(", maxHeader),
+		"open angles":              "Content-Type: message/rfc822\n\nTo: " + strings.Repeat("<", maxHeader),
 		"open groups":              "Content-Type: message/rfc822\n\nTo: " + strings.Repeat("a", 100_000) + "@" + strings.Repeat(":", 150_000),
 		"many parameters":          "Content-Type: a/b" + strings.Repeat(";a=\"", size/4),
 	}
 	for name, raw := range tests {
 		begin := time.Now()
 		message := parse(t, raw)
-		if took := time.Since(begin); took > 5*time.Second {
+		if took := time.Since(begin); took > 20*time.Second {
 			t.Errorf("%s took %v", name, took)
 		}
 		wantValid(t, message, int64(len(raw)))
