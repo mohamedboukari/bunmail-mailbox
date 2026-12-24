@@ -93,12 +93,15 @@ const insertMessage = `
 	INSERT INTO messages (user_id, mailbox_id, uid, blob_id, bunmail_inbound_id, size, internal_date, modseq)
 	VALUES ($1, $2, $3, $4, $5, 10, now(), 1)`
 
+// insertIngested records one BunMail message as ingested for one user.
+const insertIngested = "INSERT INTO ingested_messages (user_id, bunmail_inbound_id) VALUES ($1, $2)"
+
 func TestSchemaAppliesOnEmptyDatabase(t *testing.T) {
 	t.Parallel()
 
 	pool := newMigratedPool(t)
 
-	tables := []string{"users", "app_passwords", "mailboxes", "message_blobs", "messages", "ingest_state"}
+	tables := []string{"users", "app_passwords", "mailboxes", "message_blobs", "messages", "ingest_state", "ingested_messages"}
 	for _, table := range tables {
 		var exists bool
 		const query = "SELECT EXISTS (SELECT 1 FROM pg_tables WHERE schemaname = 'public' AND tablename = $1)"
@@ -240,6 +243,8 @@ func TestSchemaDeletingAUserRemovesTheirRowsOnly(t *testing.T) {
 	mustExec(t, pool, "INSERT INTO app_passwords (user_id, name, password_hash) VALUES ($1, 'laptop', 'hash')", s.bob)
 	mustExec(t, pool, insertMessage, s.alice, s.aliceInbox, 1, s.blob, "inbound-1")
 	mustExec(t, pool, insertMessage, s.bob, s.bobInbox, 1, s.blob, "inbound-1")
+	mustExec(t, pool, insertIngested, s.alice, "inbound-1")
+	mustExec(t, pool, insertIngested, s.bob, "inbound-1")
 
 	mustExec(t, pool, "DELETE FROM users WHERE id = $1", s.alice)
 
@@ -250,6 +255,7 @@ func TestSchemaDeletingAUserRemovesTheirRowsOnly(t *testing.T) {
 		{"SELECT count(*) FROM app_passwords", 1},
 		{"SELECT count(*) FROM mailboxes", 1},
 		{"SELECT count(*) FROM messages", 1},
+		{"SELECT count(*) FROM ingested_messages", 1},
 		// The blob stays: bob still uses it, and removing blobs is the
 		// sweep's job, never a cascade.
 		{"SELECT count(*) FROM message_blobs", 1},
@@ -262,6 +268,29 @@ func TestSchemaDeletingAUserRemovesTheirRowsOnly(t *testing.T) {
 	const bobsMessages = "SELECT count(*) FROM messages m JOIN users u ON u.id = m.user_id WHERE u.address = 'bob@example.com'"
 	if got := queryInt(t, pool, bobsMessages); got != 1 {
 		t.Errorf("bob's messages = %d, want 1", got)
+	}
+}
+
+func TestSchemaIngestedMessages(t *testing.T) {
+	t.Parallel()
+
+	pool := newMigratedPool(t)
+	s := seedSchema(t, pool)
+
+	mustExec(t, pool, insertMessage, s.alice, s.aliceInbox, 1, s.blob, "inbound-1")
+	mustExec(t, pool, insertIngested, s.alice, "inbound-1")
+
+	wantSQLError(t, pool, []string{codeUniqueViolation}, insertIngested, s.alice, "inbound-1")
+	wantSQLError(t, pool, []string{codeCheckViolation}, insertIngested, s.alice, "")
+	wantSQLError(t, pool, []string{codeForeignKeyViolation}, insertIngested, 999999, "inbound-1")
+	// Another recipient of the same message.
+	mustExec(t, pool, insertIngested, s.bob, "inbound-1")
+
+	// Deleting the message does not make the user forget it: that is the
+	// whole point of the table.
+	mustExec(t, pool, "DELETE FROM messages WHERE user_id = $1", s.alice)
+	if got := queryInt(t, pool, "SELECT count(*) FROM ingested_messages"); got != 2 {
+		t.Errorf("ingested_messages rows after the delete = %d, want 2", got)
 	}
 }
 

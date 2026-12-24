@@ -1,0 +1,5 @@
+kind: Added
+body: A record of the BunMail messages each user already received, so a message they deleted never comes back through a retried webhook or the catch-up poll.
+time: 2026-12-24T14:11:06.313015+01:00
+custom:
+    Issue: "34"
