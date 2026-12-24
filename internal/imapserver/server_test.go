@@ -70,7 +70,7 @@ func TestLogin(t *testing.T) {
 	}
 	for _, want := range []string{
 		`"level":"WARN","msg":"imap login refused"`, `"address":"a***@example.com"`, `"address":"(too long)"`,
-		`"level":"ERROR","msg":"imap login not checked"`, `"remote":"127.0.0.1:`, `"msg":"imap login","`, `"user_id":7,"app_password_id":9`,
+		`"level":"ERROR","msg":"imap login not checked"`, `"remote":"127.0.0.1:`, `"msg":"imap login","`, `"user_id":7`,
 	} {
 		if !strings.Contains(logs, want) {
 			t.Errorf("the log misses %s: %s", want, logs)

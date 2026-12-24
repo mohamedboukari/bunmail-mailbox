@@ -72,7 +72,7 @@ func (s *Server) newSession(ctx context.Context, conn *goimap.Conn) *session {
 func (s *session) Close() error {
 	s.cancel(errSessionOver)
 	if s.login.UserID != 0 {
-		s.logger.InfoContext(s.ctx, "imap session closed", "user_id", s.login.UserID, "app_password_id", s.login.AppPasswordID, "duration_ms", time.Since(s.start).Milliseconds())
+		s.logger.InfoContext(s.ctx, "imap session closed", "user_id", s.login.UserID, "duration_ms", time.Since(s.start).Milliseconds())
 	}
 	<-s.server.slots
 	return nil
@@ -126,12 +126,12 @@ func (s *session) stillAllowed(ctx context.Context, login users.Login) bool {
 	active, err := s.server.accounts.LoginActive(check, login)
 	if err != nil {
 		if ctx.Err() == nil {
-			s.logger.ErrorContext(ctx, "imap login not checked again", "user_id", login.UserID, "app_password_id", login.AppPasswordID, "error", err)
+			s.logger.ErrorContext(ctx, "imap login not checked again", "user_id", login.UserID, "error", err)
 		}
 		return true
 	}
 	if !active {
-		s.logger.InfoContext(ctx, "imap session ended, its login was withdrawn", "user_id", login.UserID, "app_password_id", login.AppPasswordID)
+		s.logger.InfoContext(ctx, "imap session ended, its login was withdrawn", "user_id", login.UserID)
 	}
 	return active
 }
@@ -170,7 +170,7 @@ func (s *session) Login(address, password string) error {
 		return errTryLater
 	}
 	s.login = login
-	s.logger.InfoContext(ctx, "imap login", "user_id", login.UserID, "app_password_id", login.AppPasswordID)
+	s.logger.InfoContext(ctx, "imap login", "user_id", login.UserID)
 	s.logins <- login
 	return nil
 }
