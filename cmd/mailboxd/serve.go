@@ -55,8 +55,9 @@ func serve(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, logger *
 	if err != nil {
 		return err
 	}
-	userService := users.NewService(users.NewStore(pool), mailboxes.NewService(mailboxes.NewStore()))
-	imapServer, err := imapserver.NewServer(cfg.IMAP.TLSCertFile, cfg.IMAP.TLSKeyFile, userService, logger)
+	mailboxService := mailboxes.NewService(mailboxes.NewStore(pool))
+	userService := users.NewService(users.NewStore(pool), mailboxService)
+	imapServer, err := imapserver.NewServer(cfg.IMAP.TLSCertFile, cfg.IMAP.TLSKeyFile, userService, mailboxService, logger)
 	if err != nil {
 		return err
 	}

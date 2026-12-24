@@ -48,8 +48,10 @@ type session struct {
 
 	// logins tells watch about the login.
 	logins chan users.Login
-	// login is only used by the commands.
+	// login and open are only used by the commands.
 	login users.Login
+	// open is the selected folder, or nil.
+	open *openFolder
 }
 
 // newSession starts the session of a client that holds a slot.
@@ -152,10 +154,15 @@ func (s *session) end(ctx context.Context, goodbye string) {
 	}
 }
 
+// command returns the context for the work of one command.
+func (s *session) command() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(s.ctx, commandTimeout)
+}
+
 // Login checks the address and the app password. The library also calls it for
 // AUTHENTICATE PLAIN.
 func (s *session) Login(address, password string) error {
-	ctx, cancel := context.WithTimeout(s.ctx, commandTimeout)
+	ctx, cancel := s.command()
 	defer cancel()
 	login, err := s.server.accounts.Authenticate(ctx, address, password)
 	if errors.Is(err, users.ErrBadLogin) {

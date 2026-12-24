@@ -82,7 +82,7 @@ func TestAdminCommands(t *testing.T) {
 	// The password it prints is one the login accepts.
 	_, stdout, _ := command("app-password add bob@example.com phone")
 	password, _, _ := strings.Cut(stdout, "\n")
-	service := users.NewService(users.NewStore(pool), mailboxes.NewService(mailboxes.NewStore()))
+	service := users.NewService(users.NewStore(pool), mailboxes.NewService(mailboxes.NewStore(pool)))
 	if _, err := service.Authenticate(t.Context(), "bob@example.com", password); err != nil {
 		t.Errorf("login with the printed password error = %v", err)
 	}

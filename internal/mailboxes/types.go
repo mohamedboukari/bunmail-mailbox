@@ -1,7 +1,37 @@
-// Package mailboxes holds the folders of each user. For now it only creates
-// the ones every user starts with; reading and changing them arrives with the
-// IMAP server (#8).
+// Package mailboxes holds the folders of each user: the ones every user starts
+// with, and what is in them. Making and changing folders is planned (#17).
 package mailboxes
+
+import "errors"
+
+// ErrNoMailbox reports a name that is no folder of this user. It is the same
+// whether or not another user has one.
+var ErrNoMailbox = errors.New("no such mailbox")
+
+// Delimiter separates the levels of a folder name.
+const Delimiter = '/'
+
+// Mailbox is one folder.
+type Mailbox struct {
+	ID   int64
+	Name string
+	// SpecialUse is the SPECIAL-USE attribute (RFC 6154), or empty.
+	SpecialUse string
+}
+
+// Status is what a folder holds. All of it is from the same moment.
+type Status struct {
+	Mailbox
+
+	UIDValidity uint32
+	// UIDNext is higher than the UID of every message.
+	UIDNext uint32
+	// Messages counts all of them, Unseen and Deleted those without \Seen and
+	// with \Deleted.
+	Messages, Unseen, Deleted uint32
+	// Size and DeletedSize are in bytes.
+	Size, DeletedSize int64
+}
 
 // folder is a mailbox that does not exist yet.
 type folder struct {

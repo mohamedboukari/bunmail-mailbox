@@ -1,0 +1,5 @@
+kind: Added
+body: 'Folders over IMAP: mail apps list a user''s folders with their roles (Sent, Drafts, Trash, Junk, Archive), see how many messages are in each, and open one, also read-only. Reading messages follows.'
+time: 2026-12-24T15:54:59.25464+01:00
+custom:
+    Issue: "8"

@@ -22,6 +22,7 @@ import (
 
 	"github.com/emersion/go-imap/v2/imapclient"
 
+	"github.com/mohamedboukari/bunmail-mailbox/internal/mailboxes"
 	"github.com/mohamedboukari/bunmail-mailbox/internal/users"
 )
 
@@ -67,6 +68,22 @@ func (f *fakeAccounts) LoginActive(_ context.Context, login users.Login) (bool, 
 	defer f.mutex.Unlock()
 	f.checks++
 	return !f.revoked && login == testLogin, f.down
+}
+
+// fakeFolders has no folder, or fails.
+type fakeFolders struct {
+	down error
+}
+
+func (f fakeFolders) List(context.Context, int64) ([]mailboxes.Mailbox, error) {
+	return nil, f.down
+}
+
+func (f fakeFolders) Status(context.Context, int64, string) (mailboxes.Status, error) {
+	if f.down != nil {
+		return mailboxes.Status{}, f.down
+	}
+	return mailboxes.Status{}, mailboxes.ErrNoMailbox
 }
 
 // syncBuffer is a log the test reads while the server writes it.
@@ -128,15 +145,25 @@ type testServer struct {
 	served chan error
 }
 
-// start serves on listener with room for a number of connections.
+// start serves one fake user on listener, with room for a number of
+// connections.
 func start(t *testing.T, listener net.Listener, connections int) *testServer {
+	t.Helper()
+	accounts := &fakeAccounts{}
+	running := startWith(t, accounts, fakeFolders{}, listener, connections)
+	running.accounts = accounts
+	return running
+}
+
+// startWith serves on listener with the given services.
+func startWith(t *testing.T, accounts Accounts, folders Folders, listener net.Listener, connections int) *testServer {
 	t.Helper()
 	dir := t.TempDir()
 	certFile, keyFile := filepath.Join(dir, "cert.pem"), filepath.Join(dir, "key.pem")
 	writeCertificate(t, certFile, keyFile, 1)
-	running := &testServer{accounts: &fakeAccounts{}, logs: &syncBuffer{}, served: make(chan error, 1)}
+	running := &testServer{logs: &syncBuffer{}, served: make(chan error, 1)}
 	logger := slog.New(slog.NewJSONHandler(running.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	server, err := NewServer(certFile, keyFile, running.accounts, logger)
+	server, err := NewServer(certFile, keyFile, accounts, folders, logger)
 	if err != nil {
 		t.Fatalf("NewServer() error = %v", err)
 	}
