@@ -96,12 +96,6 @@ func TestFetch(t *testing.T) {
 		// The first four have no file. The others arrive all the same.
 		{"FETCH 4:6 (UID BODY[]<0.1>)", []string{"* 5 FETCH (UID 9 BODY[]<0> {1}", "S)", "* 6 FETCH (UID 10 BODY[]<0> {1}", "B)", corrupted}},
 
-		{"FETCH 6 ENVELOPE", []string{refused}},
-		{"FETCH 6 ALL", []string{refused}},
-		{"FETCH 6 BODYSTRUCTURE", []string{refused}},
-		{"FETCH 6 BODY", []string{refused}},
-		{"FETCH 6 (UID BODY[HEADER])", []string{refused}},
-		{"FETCH 6 (UID BODY[1])", []string{refused}},
 		{"FETCH 6 BINARY[1]", []string{refused}},
 		{"FETCH 6 BINARY.SIZE[1]", []string{refused}},
 		{"UID FETCH $ UID", []string{refused}},

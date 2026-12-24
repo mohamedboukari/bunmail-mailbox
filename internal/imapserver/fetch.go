@@ -55,7 +55,7 @@ func (s *session) Poll(w *goimap.UpdateWriter, _ bool) error {
 
 // Fetch answers FETCH and UID FETCH.
 func (s *session) Fetch(w *goimap.FetchWriter, set imap.NumSet, options *imap.FetchOptions) error {
-	if imap.IsSearchRes(set) || !fetchable(options) {
+	if imap.IsSearchRes(set) || len(options.BinarySection)+len(options.BinarySectionSize) > 0 {
 		return errNotAvailable
 	}
 	var uids []uint32
@@ -72,7 +72,7 @@ func (s *session) Fetch(w *goimap.FetchWriter, set imap.NumSet, options *imap.Fe
 			return err
 		}
 		for i := range found {
-			err := s.writeMessage(w, &found[i], options)
+			err := s.sendMessage(w, &found[i], options)
 			if errors.Is(err, messages.ErrDamaged) {
 				s.logger.ErrorContext(s.ctx, "imap message is damaged", "user_id", s.login.UserID, "mailbox_id", s.open.id, "uid", found[i].UID, "error", err)
 				damaged = true
@@ -87,17 +87,6 @@ func (s *session) Fetch(w *goimap.FetchWriter, set imap.NumSet, options *imap.Fe
 		return errDamaged
 	}
 	return nil
-}
-
-// fetchable reports whether everything asked for can be answered. The parts of
-// a message come with the second half of #9.
-func fetchable(options *imap.FetchOptions) bool {
-	if options.Envelope || options.BodyStructure != nil || len(options.BinarySection) > 0 || len(options.BinarySectionSize) > 0 {
-		return false
-	}
-	return !slices.ContainsFunc(options.BodySection, func(section *imap.FetchItemBodySection) bool {
-		return len(section.Part) > 0 || section.Specifier != imap.PartSpecifierNone
-	})
 }
 
 // contains reports whether the message at place i of the list is in the set.
@@ -127,22 +116,24 @@ func (s *session) get(command string, uids []uint32) ([]messages.Message, error)
 	return found, nil
 }
 
-// writeMessage sends what was asked for about one message.
-func (s *session) writeMessage(w *goimap.FetchWriter, message *messages.Message, options *imap.FetchOptions) error {
-	var raw messages.Raw
-	if len(options.BodySection) > 0 {
+// sendMessage sends what was asked for about one message.
+func (s *session) sendMessage(w *goimap.FetchWriter, message *messages.Message, options *imap.FetchOptions) error {
+	var content content
+	if len(options.BodySection) > 0 || options.Envelope || options.BodyStructure != nil {
 		// Before anything is sent, because an answer cannot be taken back.
 		ctx, cancel := s.command()
 		defer cancel()
-		var err error
-		raw, err = s.server.services.Messages.Open(ctx, message)
+		raw, err := s.server.services.Messages.Open(ctx, message)
+		if err == nil {
+			defer func() { _ = raw.Close() }() // It was only read.
+			content, err = readContent(raw, message.Size, options)
+		}
 		if errors.Is(err, messages.ErrDamaged) {
 			return err
 		}
 		if err != nil {
 			return s.failed(ctx, "FETCH", err)
 		}
-		defer func() { _ = raw.Close() }() // It was only read.
 	}
 
 	place, _ := slices.BinarySearch(s.open.uids, message.UID)
@@ -163,25 +154,31 @@ func (s *session) writeMessage(w *goimap.FetchWriter, message *messages.Message,
 	if options.RFC822Size {
 		answer.WriteRFC822Size(message.Size)
 	}
+	if options.Envelope {
+		answer.WriteEnvelope(content.envelope)
+	}
+	if options.BodyStructure != nil {
+		answer.WriteBodyStructure(content.structure)
+	}
 	var failure error
-	for _, section := range options.BodySection {
-		if failure = s.writeBody(answer, section, raw, message); failure != nil {
+	for i, section := range options.BodySection {
+		if failure = s.sendSection(answer, section, content.sections[i], message); failure != nil {
 			break
 		}
 	}
 	return errors.Join(failure, answer.Close())
 }
 
-// writeBody streams a message, or the part of it that was asked for.
-func (s *session) writeBody(answer *goimap.FetchResponseWriter, section *imap.FetchItemBodySection, raw io.ReaderAt, message *messages.Message) error {
-	offset, size := int64(0), message.Size
+// sendSection streams a section, or the range of it that was asked for.
+func (s *session) sendSection(answer *goimap.FetchResponseWriter, section *imap.FetchItemBodySection, content *io.SectionReader, message *messages.Message) error {
+	offset, size := int64(0), content.Size()
 	if partial := section.Partial; partial != nil {
-		offset = min(partial.Offset, message.Size)
-		size = min(partial.Size, message.Size-offset)
+		offset = min(partial.Offset, size)
+		size = min(partial.Size, size-offset)
 	}
 	literal := answer.WriteBodySection(section, size)
 	to := &steadyWriter{conn: s.conn.NetConn(), to: literal}
-	sent, err := io.Copy(to, io.NewSectionReader(raw, offset, size))
+	sent, err := io.Copy(to, io.NewSectionReader(content, offset, size))
 	if err == nil && sent == size {
 		return literal.Close()
 	}

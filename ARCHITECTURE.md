@@ -2,7 +2,7 @@
 
 How bunmail-mailbox is built and how it fits next to BunMail. The full design rationale, IMAP feature phases and milestones are in [docs/plan.md](docs/plan.md); this file describes the structure the code follows.
 
-> **Status:** `cmd/mailboxd` receives mail: it takes BunMail's webhook, looks for mail the webhook missed, and stores each message for its recipients. Accounts and app passwords are managed with the `mailboxd user` and `mailboxd app-password` commands. Mail apps can log in over IMAP, see their folders and download messages; the details of a message (its parts and headers) and changes to it follow. The spam check and `internal/middleware` are planned and land with their milestones.
+> **Status:** `cmd/mailboxd` receives mail: it takes BunMail's webhook, looks for mail the webhook missed, and stores each message for its recipients. Accounts and app passwords are managed with the `mailboxd user` and `mailboxd app-password` commands. Mail apps can log in over IMAP, see their folders and read messages; changing and deleting them follows. The spam check and `internal/middleware` are planned and land with their milestones.
 
 ## Components
 
@@ -14,6 +14,7 @@ How bunmail-mailbox is built and how it fits next to BunMail. The full design ra
 | Users | `internal/users` | Accounts, app passwords (argon2id), login check, per-user BunMail sending keys (planned, #14) |
 | Mailboxes | `internal/mailboxes` | Folders, SPECIAL-USE, UIDVALIDITY, UID allocation, flags |
 | Messages | `internal/messages` | Metadata, de-duplication, and the blob store: raw RFC 822 bytes on disk named by sha256 (stored byte for byte, shared by every copy) |
+| Message parser | `internal/rfc822` | Finds the header, the parts and the envelope of a raw message. Knows nothing about IMAP or storage |
 | Ingest | `internal/ingest` | BunMail `email.received` webhook and catch-up poll: verify HMAC, fetch raw, spam check (rspamd), store per envelope recipient |
 | BunMail client | `internal/bunmail` | The only code that calls BunMail's API: reads a received message, creates, lists and revokes the per-user sending keys. Used by `ingest` and `users` |
 | Middleware | `internal/middleware` | Login throttling, request and session context |
@@ -102,7 +103,10 @@ Mail apps connect to port 993 (implicit TLS), log in with the address and an app
 - **Message numbers stay as they are.** A session keeps the UIDs of its open folder, and the place in that list is the message number. New mail is added at the end and reported after the next command (push with `IDLE` is #12).
 - **Messages are sent from disk** exactly as they were received, in small pieces and never as a whole in memory. A client may download only a range of one. It has 1 minute for each piece instead of a limit for the whole message, so a large attachment also arrives over a slow line.
 - **A message whose file is missing or has the wrong length** is logged and left out, and the command ends with `CORRUPTION`. If the file ends while it is being sent, the connection is closed: the client would take anything else for the rest of the message.
-- **For now** `FETCH` knows the UID, flags, dates, size and the whole message. Envelope, structure, single parts and headers are the second half of #9. Downloading does not set `\Seen` before #10.
+- **The parts of a message** are found by our own parser, `internal/rfc822`, each time they are asked for; nothing about them is stored. It only says where a part begins and ends, so what is sent are the bytes that were received. A list of messages reads only the header of each. The parser of the library is not used: it fails on broken mail and needs far too much memory for some messages.
+- **No message is an error.** Broken mail is common and has to be readable. A line in the header that is no field is skipped, and a part that cannot be taken apart is shown as plain text.
+- **Limits of the parser:** 50 levels, 1,000 parts, and 256 KiB of one header (1 MiB of all in a message). What lies behind them is still in the message, only not described.
+- **Reading does not set `\Seen`** before #10.
 - **`SEARCH`** works by number, flag, arrival date and size. A search in the text or the headers is refused until #17.
 - **On a stop** every client gets a `BYE` and has 3 seconds to take it.
 - **`go-imap` is a beta**, pinned to an exact version. Only `internal/imapserver` uses it. What the library does not do is done there: the limits before the login, waiting for sessions at a stop, and a context for each command.
@@ -133,9 +137,10 @@ internal/
   users/       service.go, store.go, password.go (argon2id), types.go
   mailboxes/   service.go, store.go, types.go
   messages/    service.go, store.go, blobs.go (raw bytes on disk), types.go
+  rfc822/      parse.go (parts), header.go, value.go, envelope.go (raw message -> where its parts are)
   ingest/      handler.go, service.go, catchup.go, store.go
   bunmail/     client.go, inbound.go, sending_keys.go, shorten.go, types.go
-  imapserver/  server.go, listener.go (limits, TLS), certificate.go (reload), session.go, folders.go, fetch.go, search.go, unavailable.go, logger.go
+  imapserver/  server.go, listener.go (limits, TLS), certificate.go (reload), session.go, folders.go, fetch.go, content.go (parts of a message), search.go, unavailable.go, logger.go
   middleware/  throttle.go, context.go
   logx/        redact.go, context.go
 migrations/                     SQL migrations (NNNN_name.sql) and migrations.go, which embeds them
