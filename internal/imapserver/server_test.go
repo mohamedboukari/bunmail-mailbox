@@ -279,7 +279,7 @@ func TestServeGoesOnAfterAFailedAccept(t *testing.T) {
 func TestNewServerNeedsACertificate(t *testing.T) {
 	t.Parallel()
 
-	if _, err := NewServer("/does/not/exist.pem", "/does/not/exist.key", &fakeAccounts{}, fakeFolders{}, nil); err == nil {
+	if _, err := NewServer("/does/not/exist.pem", "/does/not/exist.key", Services{}, nil); err == nil {
 		t.Error("NewServer() accepted files that do not exist")
 	}
 }

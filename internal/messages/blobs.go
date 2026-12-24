@@ -78,6 +78,25 @@ func (b *DiskBlobs) Put(ctx context.Context, raw []byte) (digest [sha256.Size]by
 	return digest, key, nil
 }
 
+// Open returns the file of a blob and its length.
+func (b *DiskBlobs) Open(ctx context.Context, key string) (raw Raw, size int64, err error) {
+	if err := ctx.Err(); err != nil {
+		return nil, 0, fmt.Errorf("open blob: %w", err)
+	}
+	file, err := os.OpenInRoot(b.root, filepath.FromSlash(key))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, 0, fmt.Errorf("open blob: %w: %w", ErrDamaged, err)
+	}
+	if err != nil {
+		return nil, 0, fmt.Errorf("open blob: %w", err)
+	}
+	info, err := file.Stat()
+	if err != nil {
+		return nil, 0, errors.Join(fmt.Errorf("open blob: %w", err), file.Close())
+	}
+	return file, info.Size(), nil
+}
+
 // write puts the bytes in a temporary file, flushes them to disk and only then
 // moves the file to path. A crash at any point leaves path complete or absent,
 // never half written.

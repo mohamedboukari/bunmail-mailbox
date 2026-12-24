@@ -203,6 +203,10 @@ func (failingBlobs) Put(context.Context, []byte) ([sha256.Size]byte, string, err
 	return [sha256.Size]byte{}, "", fs.ErrPermission
 }
 
+func (failingBlobs) Open(context.Context, string) (Raw, int64, error) {
+	return nil, 0, fs.ErrPermission
+}
+
 func TestReceiveStoresNoRowWithoutItsBytes(t *testing.T) {
 	t.Parallel()
 
@@ -216,5 +220,103 @@ func TestReceiveStoresNoRowWithoutItsBytes(t *testing.T) {
 		if got := count(t, pool, table, alice); got != 0 {
 			t.Errorf("%s rows = %d, want 0", table, got)
 		}
+	}
+}
+
+func TestRead(t *testing.T) {
+	t.Parallel()
+
+	store, pool := newTestStore(t)
+	blobs, root := newTestBlobs(t)
+	service := NewService(store, blobs)
+	alice, bob := addUserWithInbox(t, pool, "alice@example.com"), addUserWithInbox(t, pool, "bob@example.com")
+	raw := []byte("Subject: hi\n\r\n\x00\xff")
+	for _, id := range []string{"inb_1", "inb_2", "inb_3"} {
+		if _, err := service.Receive(t.Context(), id, receivedAt, raw, []int64{alice}); err != nil {
+			t.Fatalf("Receive() error = %v", err)
+		}
+	}
+	mustExec(t, pool, `UPDATE messages SET flags = '{"\\Seen",work}' WHERE uid = 3`)
+	var inbox int64
+	if err := pool.QueryRow(t.Context(), "SELECT id FROM mailboxes WHERE user_id = $1", alice).Scan(&inbox); err != nil {
+		t.Fatalf("read the inbox: %v", err)
+	}
+
+	for after, want := range map[uint32][]uint32{0: {1, 2, 3}, 2: {3}, 3: {}, 1<<32 - 1: {}} {
+		if got, err := service.UIDs(t.Context(), alice, inbox, after); err != nil || !slices.Equal(got, want) {
+			t.Errorf("UIDs(after %d) = %v, %v, want %v", after, got, err, want)
+		}
+	}
+	found, err := service.Get(t.Context(), alice, inbox, []uint32{3, 99, 1})
+	if err != nil || len(found) != 2 || found[0].UID != 1 || found[1].UID != 3 {
+		t.Fatalf("Get() = %+v, %v, want the messages 1 and 3", found, err)
+	}
+	if got := found[1]; got.Size != int64(len(raw)) || !got.InternalDate.Equal(receivedAt) || !slices.Equal(got.Flags, []string{`\Seen`, "work"}) {
+		t.Errorf("message = %+v", got)
+	}
+
+	// Another folder of Alice does not have it.
+	if got, err := service.Get(t.Context(), alice, inbox+1000, []uint32{1}); err != nil || len(got) != 0 {
+		t.Errorf("Get(other folder) = %v, %v, want none", got, err)
+	}
+	// Bob knows the number of the folder, and gets nothing.
+	if got, err := service.UIDs(t.Context(), bob, inbox, 0); err != nil || len(got) != 0 {
+		t.Errorf("UIDs(bob) = %v, %v, want none", got, err)
+	}
+	if got, err := service.Get(t.Context(), bob, inbox, []uint32{1}); err != nil || len(got) != 0 {
+		t.Errorf("Get(bob) = %v, %v, want none", got, err)
+	}
+
+	opened, err := service.Open(t.Context(), &found[0])
+	if err != nil {
+		t.Fatalf("Open() error = %v", err)
+	}
+	got := make([]byte, len(raw))
+	if _, err := opened.ReadAt(got, 0); err != nil || !bytes.Equal(got, raw) {
+		t.Errorf("raw = %q, %v, want %q", got, err, raw)
+	}
+	if err := opened.Close(); err != nil {
+		t.Errorf("Close() error = %v", err)
+	}
+
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := service.Open(cancelled, &found[0]); !errors.Is(err, context.Canceled) {
+		t.Errorf("Open() with a cancelled context error = %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(filepath.Dir(root), "secret"), nil, 0o600); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if _, err := service.Open(t.Context(), &Message{blobKey: "../secret"}); err == nil {
+		t.Error("Open() left the directory")
+	}
+	path := filepath.Join(root, found[0].blobKey)
+	if err := os.WriteFile(path, raw[:5], 0o600); err != nil {
+		t.Fatalf("damage the file: %v", err)
+	}
+	if _, err := service.Open(t.Context(), &found[0]); !errors.Is(err, ErrDamaged) {
+		t.Errorf("Open(cut file) error = %v, want ErrDamaged", err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatalf("remove the file: %v", err)
+	}
+	if _, err := service.Open(t.Context(), &found[0]); !errors.Is(err, ErrDamaged) {
+		t.Errorf("Open(no file) error = %v, want ErrDamaged", err)
+	}
+	if _, err := NewService(store, failingBlobs{}).Open(t.Context(), &found[0]); err == nil || errors.Is(err, ErrDamaged) {
+		t.Errorf("Open(unreadable file) error = %v, want one that may pass", err)
+	}
+}
+
+func TestReadWithoutADatabase(t *testing.T) {
+	t.Parallel()
+
+	store, pool := newTestStore(t)
+	pool.Close()
+	if _, err := store.uids(t.Context(), 1, 1, 0); err == nil {
+		t.Error("uids() error = nil")
+	}
+	if _, err := store.get(t.Context(), 1, 1, []uint32{1}); err == nil {
+		t.Error("get() error = nil")
 	}
 }

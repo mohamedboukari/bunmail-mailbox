@@ -1,11 +1,12 @@
 // Package messages stores the messages of every user: the raw bytes in a blob
-// store, everything else in PostgreSQL. For now it only takes in messages
-// received by BunMail; the reads arrive with the IMAP milestone (docs/plan.md).
+// store, everything else in PostgreSQL. It takes in what BunMail received, and
+// reads messages back for the IMAP server.
 package messages
 
 import (
 	"crypto/sha256"
 	"errors"
+	"io"
 	"time"
 )
 
@@ -20,6 +21,9 @@ var (
 	// ErrBadDelivery reports a Delivery that is missing its inbound id or its
 	// received time.
 	ErrBadDelivery = errors.New("delivery is incomplete")
+	// ErrDamaged reports a message whose raw bytes are gone or have another
+	// length than when they were stored. Trying again does not help.
+	ErrDamaged = errors.New("raw message is damaged")
 )
 
 // Delivery is one message received by BunMail, for one user.
@@ -33,4 +37,23 @@ type Delivery struct {
 	Blob [sha256.Size]byte
 	// ReceivedAt is when BunMail received the message (INTERNALDATE).
 	ReceivedAt time.Time
+}
+
+// Message is a stored message without its bytes.
+type Message struct {
+	UID uint32
+	// Size is the length of the raw message.
+	Size int64
+	// InternalDate is when the message arrived.
+	InternalDate time.Time
+	// Flags holds system flags with their backslash ("\\Seen") and keywords.
+	Flags []string
+	// blobKey is where the blob store has the bytes.
+	blobKey string
+}
+
+// Raw gives access to the bytes of a message without loading them all.
+type Raw interface {
+	io.ReaderAt
+	io.Closer
 }

@@ -26,14 +26,6 @@ func (unavailable) Append(string, imap.LiteralReader, *imap.AppendOptions) (*ima
 	return nil, errNotAvailable
 }
 
-func (unavailable) Search(goimap.NumKind, *imap.SearchCriteria, *imap.SearchOptions) (*imap.SearchData, error) {
-	return nil, errNotAvailable
-}
-
-func (unavailable) Fetch(*goimap.FetchWriter, imap.NumSet, *imap.FetchOptions) error {
-	return errNotAvailable
-}
-
 func (unavailable) Store(*goimap.FetchWriter, imap.NumSet, *imap.StoreFlags, *imap.StoreOptions) error {
 	return errNotAvailable
 }

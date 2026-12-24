@@ -125,7 +125,7 @@ func (s *session) stopped(ctx context.Context) {
 func (s *session) stillAllowed(ctx context.Context, login users.Login) bool {
 	check, cancel := context.WithTimeout(ctx, commandTimeout)
 	defer cancel()
-	active, err := s.server.accounts.LoginActive(check, login)
+	active, err := s.server.services.Accounts.LoginActive(check, login)
 	if err != nil {
 		if ctx.Err() == nil {
 			s.logger.ErrorContext(ctx, "imap login not checked again", "user_id", login.UserID, "error", err)
@@ -143,11 +143,7 @@ func (s *session) stillAllowed(ctx context.Context, login users.Login) bool {
 func (s *session) end(ctx context.Context, goodbye string) {
 	// The goodbye waits for its turn to write, and a client that does not read
 	// could delay it for long. Closing below TLS does not wait for anything.
-	conn := s.conn.NetConn()
-	if encrypted, ok := conn.(*tls.Conn); ok {
-		conn = encrypted.NetConn()
-	}
-	force := time.AfterFunc(byeTimeout, func() { _ = conn.Close() })
+	force := time.AfterFunc(byeTimeout, s.drop)
 	defer force.Stop()
 	if err := s.conn.Bye(goodbye); err != nil {
 		s.logger.DebugContext(ctx, "imap goodbye not sent", "error", err)
@@ -159,12 +155,21 @@ func (s *session) command() (context.Context, context.CancelFunc) {
 	return context.WithTimeout(s.ctx, commandTimeout)
 }
 
+// drop closes the connection without a goodbye.
+func (s *session) drop() {
+	conn := s.conn.NetConn()
+	if encrypted, ok := conn.(*tls.Conn); ok {
+		conn = encrypted.NetConn()
+	}
+	_ = conn.Close() // It may be closed already.
+}
+
 // Login checks the address and the app password. The library also calls it for
 // AUTHENTICATE PLAIN.
 func (s *session) Login(address, password string) error {
 	ctx, cancel := s.command()
 	defer cancel()
-	login, err := s.server.accounts.Authenticate(ctx, address, password)
+	login, err := s.server.services.Accounts.Authenticate(ctx, address, password)
 	if errors.Is(err, users.ErrBadLogin) {
 		s.logger.WarnContext(ctx, "imap login refused", "address", redact(address))
 		return goimap.ErrAuthFailed
@@ -179,11 +184,6 @@ func (s *session) Login(address, password string) error {
 	s.login = login
 	s.logger.InfoContext(ctx, "imap login", "user_id", login.UserID)
 	s.logins <- login
-	return nil
-}
-
-// Poll is called after each command, to report changes in the open folder.
-func (*session) Poll(*goimap.UpdateWriter, bool) error {
 	return nil
 }
 

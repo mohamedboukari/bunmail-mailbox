@@ -23,6 +23,7 @@ import (
 	"github.com/emersion/go-imap/v2/imapclient"
 
 	"github.com/mohamedboukari/bunmail-mailbox/internal/mailboxes"
+	"github.com/mohamedboukari/bunmail-mailbox/internal/messages"
 	"github.com/mohamedboukari/bunmail-mailbox/internal/users"
 )
 
@@ -70,20 +71,62 @@ func (f *fakeAccounts) LoginActive(_ context.Context, login users.Login) (bool, 
 	return !f.revoked && login == testLogin, f.down
 }
 
-// fakeFolders has no folder, or fails.
+// fakeFolders has the folder INBOX when it was given one, or fails.
 type fakeFolders struct {
-	down error
+	down  error
+	inbox mailboxes.Status
 }
 
-func (f fakeFolders) List(context.Context, int64) ([]mailboxes.Mailbox, error) {
+func (f *fakeFolders) List(context.Context, int64) ([]mailboxes.Mailbox, error) {
 	return nil, f.down
 }
 
-func (f fakeFolders) Status(context.Context, int64, string) (mailboxes.Status, error) {
+func (f *fakeFolders) Status(context.Context, int64, string) (mailboxes.Status, error) {
 	if f.down != nil {
 		return mailboxes.Status{}, f.down
 	}
-	return mailboxes.Status{}, mailboxes.ErrNoMailbox
+	if f.inbox.ID == 0 {
+		return mailboxes.Status{}, mailboxes.ErrNoMailbox
+	}
+	return f.inbox, nil
+}
+
+// fakeMessages has one message with UID 1, or fails.
+type fakeMessages struct {
+	mutex   sync.Mutex
+	down    error
+	message messages.Message
+	raw     messages.Raw
+}
+
+func (f *fakeMessages) set(change func(*fakeMessages)) {
+	f.mutex.Lock()
+	defer f.mutex.Unlock()
+	change(f)
+}
+
+func (f *fakeMessages) UIDs(_ context.Context, _, _ int64, after uint32) ([]uint32, error) {
+	f.mutex.Lock()
+	defer f.mutex.Unlock()
+	if f.down != nil || after >= 1 {
+		return nil, f.down
+	}
+	return []uint32{1}, nil
+}
+
+func (f *fakeMessages) Get(context.Context, int64, int64, []uint32) ([]messages.Message, error) {
+	f.mutex.Lock()
+	defer f.mutex.Unlock()
+	return []messages.Message{f.message}, f.down
+}
+
+func (f *fakeMessages) Open(context.Context, *messages.Message) (messages.Raw, error) {
+	f.mutex.Lock()
+	defer f.mutex.Unlock()
+	if f.raw == nil {
+		return nil, errors.New("disk is down")
+	}
+	return f.raw, nil
 }
 
 // syncBuffer is a log the test reads while the server writes it.
@@ -150,20 +193,20 @@ type testServer struct {
 func start(t *testing.T, listener net.Listener, connections int) *testServer {
 	t.Helper()
 	accounts := &fakeAccounts{}
-	running := startWith(t, accounts, fakeFolders{}, listener, connections)
+	running := startWith(t, Services{Accounts: accounts, Folders: &fakeFolders{}, Messages: &fakeMessages{}}, listener, connections)
 	running.accounts = accounts
 	return running
 }
 
 // startWith serves on listener with the given services.
-func startWith(t *testing.T, accounts Accounts, folders Folders, listener net.Listener, connections int) *testServer {
+func startWith(t *testing.T, services Services, listener net.Listener, connections int) *testServer {
 	t.Helper()
 	dir := t.TempDir()
 	certFile, keyFile := filepath.Join(dir, "cert.pem"), filepath.Join(dir, "key.pem")
 	writeCertificate(t, certFile, keyFile, 1)
 	running := &testServer{logs: &syncBuffer{}, served: make(chan error, 1)}
 	logger := slog.New(slog.NewJSONHandler(running.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	server, err := NewServer(certFile, keyFile, accounts, folders, logger)
+	server, err := NewServer(certFile, keyFile, services, logger)
 	if err != nil {
 		t.Fatalf("NewServer() error = %v", err)
 	}

@@ -57,14 +57,19 @@ func serve(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, logger *
 	}
 	mailboxService := mailboxes.NewService(mailboxes.NewStore(pool))
 	userService := users.NewService(users.NewStore(pool), mailboxService)
-	imapServer, err := imapserver.NewServer(cfg.IMAP.TLSCertFile, cfg.IMAP.TLSKeyFile, userService, mailboxService, logger)
+	messageService := messages.NewService(messages.NewStore(pool), blobs)
+	imapServer, err := imapserver.NewServer(cfg.IMAP.TLSCertFile, cfg.IMAP.TLSKeyFile, imapserver.Services{
+		Accounts: userService,
+		Folders:  mailboxService,
+		Messages: messageService,
+	}, logger)
 	if err != nil {
 		return err
 	}
 	ingestService := ingest.NewService(
 		bunMail,
 		userService,
-		messages.NewService(messages.NewStore(pool), blobs),
+		messageService,
 		ingest.Options{
 			QueueSize:  ingestQueueSize,
 			CatchAll:   cfg.Ingest.CatchAllAddress,
