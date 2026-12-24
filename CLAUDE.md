@@ -156,7 +156,7 @@ This service stores private mail and passwords. Treat every change as security-s
 
 - Table-driven unit tests next to the code (`*_test.go`); prefer `t.Parallel()` and inject dependencies (for example `config.LookupFunc`) instead of touching global state such as the process environment.
 - CI runs `go test -race -shuffle=on -covermode=atomic -coverprofile=cover.out ./...`, then the coverage gate (`.testcoverage.yml`: total 70%, per package 60%, `cmd/` excluded). Never lower a threshold to make a PR pass.
-- Integration tests run against a real PostgreSQL (Docker) and a real go-imap client; they must not touch the network beyond localhost.
+- Integration tests run against a real PostgreSQL (Docker; `internal/db/dbtest` gives each test its own empty database) and a real go-imap client; they must not touch the network beyond localhost.
 - Every behaviour change gets a test. For a bug fix, show the test fails on the old code.
 - IMAP behaviour is also checked by hand against real clients (Apple Mail, Thunderbird, Outlook) before a milestone is closed.
 

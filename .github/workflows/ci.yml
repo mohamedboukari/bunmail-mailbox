@@ -71,6 +71,12 @@ jobs:
           go-version-file: go.mod
           cache-dependency-path: "*.sum"
 
+      # Runs one package first, so its container images are downloaded once.
+      # Several packages start containers, and on a cold runner they would all
+      # download the images at the same moment and lose each other's containers.
+      - name: Download the test images
+        run: go test -count=1 ./internal/db/dbtest
+
       - name: go test (race, shuffled, coverage)
         run: go test -race -shuffle=on -covermode=atomic -coverprofile=cover.out ./...
 

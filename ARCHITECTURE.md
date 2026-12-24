@@ -2,7 +2,7 @@
 
 How bunmail-mailbox is built and how it fits next to BunMail. The full design rationale, IMAP feature phases and milestones are in [docs/plan.md](docs/plan.md); this file describes the structure the code follows.
 
-> **Status:** scaffolding. `cmd/mailboxd`, `internal/config`, `internal/db`, `internal/logx`, `migrations/` (the initial schema) and the webhook receiver of `internal/ingest` (not yet wired into `cmd/mailboxd`) exist; every other package below is planned and lands with its milestone.
+> **Status:** scaffolding. `cmd/mailboxd`, `internal/config`, `internal/db`, `internal/logx`, `migrations/`, the webhook receiver of `internal/ingest` and the store of `internal/messages` that adds a received message to an INBOX (neither yet wired into `cmd/mailboxd`) exist; every other package below is planned and lands with its milestone.
 
 ## Components
 
@@ -39,7 +39,7 @@ Ingest (internal/ingest: webhook -> raw fetch -> store per user)
 2. BunMail POSTs the HMAC-signed `email.received` webhook to bunmail-mailbox's internal URL.
 3. `ingest` verifies the signature and timestamp **before anything else** (see "Webhook receiver" below), answers BunMail at once and queues the inbound email id; a worker then fetches `GET /api/v1/inbound/:id/raw` with the BunMail admin key.
 4. rspamd scores the message; likely spam goes to `Junk` instead of `INBOX` (if rspamd is down, `INBOX` and a warning).
-5. For each **envelope recipient** (RCPT TO, never the `To:` or `Cc:` headers) that belongs to a user, it writes the blob once (named by sha256) and adds a `messages` row to that user's mailbox, keyed on (user, BunMail inbound id) so a retried webhook never creates a second copy. Envelope recipients need [BunMail #506](https://github.com/mohamedboukari/bunmail/issues/506). Recipients without a mailbox are ignored and logged, or go to the optional catch-all user.
+5. For each **envelope recipient** (RCPT TO, never the `To:` or `Cc:` headers) that belongs to a user, it writes the blob once (named by sha256) and adds a `messages` row to that user's mailbox, keyed on (user, BunMail inbound id) so a retried webhook never creates a second copy, and never brings back a message the user deleted. Envelope recipients need [BunMail #506](https://github.com/mohamedboukari/bunmail/issues/506). Recipients without a mailbox are ignored and logged, or go to the optional catch-all user.
 6. Sessions selecting that mailbox are notified (IDLE).
 
 A periodic catch-up job lists BunMail's inbound mail and runs steps 3 to 6 for anything not stored yet, so mail sent while bunmail-mailbox was down longer than BunMail's webhook retries (about 81 minutes) still arrives.
@@ -97,7 +97,7 @@ The decisions and the rejected options are in [docs/decisions/0001-postgres-driv
 
 ## Data model (PostgreSQL)
 
-Created by `migrations/0001_initial_schema.sql`. Every id is a `bigint` identity column unless noted; every timestamp is `timestamptz`.
+Created by the files in `migrations/`. Every id is a `bigint` identity column unless noted; every timestamp is `timestamptz`.
 
 | Table | Columns | Constraints |
 | --- | --- | --- |
@@ -106,15 +106,16 @@ Created by `migrations/0001_initial_schema.sql`. Every id is a `bigint` identity
 | `mailboxes` | `id`, `user_id`, `name`, `special_use` (`\Sent`, `\Drafts`, `\Trash`, `\Junk`, `\Archive` or null), `uid_validity`, `next_uid`, `highest_modseq`, `created_at` | `user_id` references `users`, on delete cascade. Unique (`user_id`, `name`); INBOX is only stored in capitals, because IMAP treats it as case-insensitive; at most one mailbox per user and special use. `uid_validity` and `next_uid` between 1 and 4294967295 |
 | `message_blobs` | `sha256` (`bytea`, 32 bytes, the primary key), `size`, `storage_key`, `created_at` | `storage_key` unique. The bytes live in the blob store on disk, never decoded or normalised |
 | `messages` | `id`, `user_id`, `mailbox_id`, `uid`, `blob_id`, `bunmail_inbound_id` (null for APPENDed mail), `size`, `internal_date`, `flags` (`text[]`: system flags and keywords), `modseq` | (`mailbox_id`, `user_id`) references `mailboxes`, on delete cascade. `blob_id` references `message_blobs`, on delete **restrict**. Unique (`mailbox_id`, `uid`). Unique (`user_id`, `bunmail_inbound_id`) where the id is not null |
+| `ingested_messages` | `user_id`, `bunmail_inbound_id`, `ingested_at` | Primary key (`user_id`, `bunmail_inbound_id`). `user_id` references `users`, on delete cascade. No link to `messages`, on purpose |
 | `ingest_state` | `id` (boolean, always true), `last_received_at`, `updated_at` | Exactly one row: the catch-up high-water mark (last BunMail `received_at` processed) |
 | `schema_migrations` | `version`, `name`, `applied_at` | Written by the migration runner only |
 
 How the constraints carry the rules:
 
 - **Everything hangs off `users.id`**, and every store query filters on it. `messages.user_id` repeats the mailbox owner so that filter needs no join, and the composite foreign key to `mailboxes (id, user_id)` makes PostgreSQL refuse a message row that names one user while it sits in another user's mailbox.
-- **Deleting a user** removes their app passwords, mailboxes and message rows (cascade). It never removes a blob.
+- **Deleting a user** removes their app passwords, mailboxes, message rows and ingest records (cascade). It never removes a blob.
 - **A blob is never deleted while a message points to it** (restrict). Removing unreferenced blobs is the periodic sweep's job.
-- **De-duplication:** one row per user and BunMail inbound id, so a retried webhook or the catch-up poll cannot store a message twice. Several recipients of one message each get a row, all pointing at the same blob. A copy made inside the mailbox (COPY) must leave `bunmail_inbound_id` null on the new row.
+- **De-duplication:** `ingested_messages` remembers every BunMail message a user received, written in the same transaction as the `messages` row, so a retried webhook or the catch-up poll cannot store a message twice. Deleting a message leaves its record, so a deleted message never comes back. Records are kept until the user is deleted: they are small, and removing them by age could forget a message the catch-up still sees. The unique index on `messages` is a second guard. Several recipients of one message each get a row, all pointing at the same blob. A copy made inside the mailbox (COPY) must leave `bunmail_inbound_id` null on the new row.
 
 The blob store is a directory on a volume (S3 can be added behind the same interface). A blob is written first (temp file, fsync, rename), then its row; a periodic sweep removes blobs no message points to. Backups cover the database and the blob directory.
 

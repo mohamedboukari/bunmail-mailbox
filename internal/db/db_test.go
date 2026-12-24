@@ -3,82 +3,21 @@ package db
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
-	"net/url"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"testing/fstest"
 
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/testcontainers/testcontainers-go"
-	"github.com/testcontainers/testcontainers-go/modules/postgres"
+
+	"github.com/mohamedboukari/bunmail-mailbox/internal/db/dbtest"
 )
-
-// postgresImage is the PostgreSQL the integration tests run against.
-const postgresImage = "postgres:16-alpine"
-
-// The integration tests share one PostgreSQL container, started by the first
-// test that needs it. Each test then works in its own database, so they can
-// run in parallel without seeing each other. testcontainers removes the
-// container when the test process exits.
-var (
-	containerOnce sync.Once
-	containerURL  string
-	errContainer  error
-	databaseCount atomic.Int64
-)
-
-// newTestDatabase returns the URL of a fresh, empty database. The test is
-// skipped when Docker is not available; in CI that cannot hide a failure,
-// because the coverage gate fails for this package without these tests.
-func newTestDatabase(t *testing.T) string {
-	t.Helper()
-	testcontainers.SkipIfProviderIsNotHealthy(t)
-
-	containerOnce.Do(func() {
-		ctx := context.Background()
-		container, err := postgres.Run(ctx, postgresImage,
-			postgres.WithDatabase("postgres"),
-			postgres.WithUsername("mailbox"),
-			postgres.WithPassword("mailbox"),
-			postgres.BasicWaitStrategies(),
-		)
-		if err != nil {
-			errContainer = fmt.Errorf("start postgres: %w", err)
-			return
-		}
-		containerURL, errContainer = container.ConnectionString(ctx, "sslmode=disable")
-	})
-	if errContainer != nil {
-		t.Fatalf("postgres container: %v", errContainer)
-	}
-
-	admin, err := Open(t.Context(), containerURL)
-	if err != nil {
-		t.Fatalf("open admin pool: %v", err)
-	}
-	defer admin.Close()
-
-	name := fmt.Sprintf("test_%d", databaseCount.Add(1))
-	if _, err := admin.Exec(t.Context(), "CREATE DATABASE "+name); err != nil {
-		t.Fatalf("create database %s: %v", name, err)
-	}
-
-	parsed, err := url.Parse(containerURL)
-	if err != nil {
-		t.Fatalf("parse container url: %v", err)
-	}
-	parsed.Path = "/" + name
-	return parsed.String()
-}
 
 // newTestPool returns a pool on a fresh database, closed when the test ends.
 func newTestPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
-	return openTestPool(t, newTestDatabase(t))
+	return openTestPool(t, dbtest.NewDatabase(t))
 }
 
 // openTestPool opens one more pool on an existing test database.
@@ -209,7 +148,7 @@ func TestMigrateWithNoFiles(t *testing.T) {
 func TestMigrateConcurrentInstancesMigrateOnce(t *testing.T) {
 	t.Parallel()
 
-	databaseURL := newTestDatabase(t)
+	databaseURL := dbtest.NewDatabase(t)
 	// Without the lock, two instances would both try to create the table and
 	// insert the row, and one would fail.
 	files := sqlFiles(map[string]string{
