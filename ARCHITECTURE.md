@@ -2,7 +2,7 @@
 
 How bunmail-mailbox is built and how it fits next to BunMail. The full design rationale, IMAP feature phases and milestones are in [docs/plan.md](docs/plan.md); this file describes the structure the code follows.
 
-> **Status:** `cmd/mailboxd` receives mail: it takes BunMail's webhook, looks for mail the webhook missed, and stores each message for its recipients. Accounts and app passwords are managed with the `mailboxd user` and `mailboxd app-password` commands. Mail apps can log in over IMAP and see their folders; reading messages follows. The spam check and `internal/middleware` are planned and land with their milestones.
+> **Status:** `cmd/mailboxd` receives mail: it takes BunMail's webhook, looks for mail the webhook missed, and stores each message for its recipients. Accounts and app passwords are managed with the `mailboxd user` and `mailboxd app-password` commands. Mail apps can log in over IMAP, see their folders and download messages; the details of a message (its parts and headers) and changes to it follow. The spam check and `internal/middleware` are planned and land with their milestones.
 
 ## Components
 
@@ -99,6 +99,11 @@ Mail apps connect to port 993 (implicit TLS), log in with the address and an app
 - **A login that could not be checked** is answered with `UNAVAILABLE`, not with "wrong password", so a mail app does not ask for a new one.
 - **Folders:** `LIST`, `LSUB`, `STATUS`, `SELECT` and `EXAMINE`, with `/` between levels. The role of a folder (`\Sent`, `\Trash`, ...) is always listed, because many mail apps never ask for it. Every folder counts as subscribed, and hiding one is refused. `EXAMINE` opens a folder read-only; the library does not enforce that, so the session remembers it and each command that writes has to check it.
 - **A folder of another user does not exist:** the lookup takes the user of the login, and the answer is the same as for a name nobody has.
+- **Message numbers stay as they are.** A session keeps the UIDs of its open folder, and the place in that list is the message number. New mail is added at the end and reported after the next command (push with `IDLE` is #12).
+- **Messages are sent from disk** exactly as they were received, in small pieces and never as a whole in memory. A client may download only a range of one. It has 1 minute for each piece instead of a limit for the whole message, so a large attachment also arrives over a slow line.
+- **A message whose file is missing or has the wrong length** is logged and left out, and the command ends with `CORRUPTION`. If the file ends while it is being sent, the connection is closed: the client would take anything else for the rest of the message.
+- **For now** `FETCH` knows the UID, flags, dates, size and the whole message. Envelope, structure, single parts and headers are the second half of #9. Downloading does not set `\Seen` before #10.
+- **`SEARCH`** works by number, flag, arrival date and size. A search in the text or the headers is refused until #17.
 - **On a stop** every client gets a `BYE` and has 3 seconds to take it.
 - **`go-imap` is a beta**, pinned to an exact version. Only `internal/imapserver` uses it. What the library does not do is done there: the limits before the login, waiting for sessions at a stop, and a context for each command.
 
@@ -130,7 +135,7 @@ internal/
   messages/    service.go, store.go, blobs.go (raw bytes on disk), types.go
   ingest/      handler.go, service.go, catchup.go, store.go
   bunmail/     client.go, inbound.go, sending_keys.go, shorten.go, types.go
-  imapserver/  server.go, listener.go (limits, TLS), certificate.go (reload), session.go, folders.go, unavailable.go, logger.go
+  imapserver/  server.go, listener.go (limits, TLS), certificate.go (reload), session.go, folders.go, fetch.go, search.go, unavailable.go, logger.go
   middleware/  throttle.go, context.go
   logx/        redact.go, context.go
 migrations/                     SQL migrations (NNNN_name.sql) and migrations.go, which embeds them

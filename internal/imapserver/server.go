@@ -14,6 +14,7 @@ import (
 	goimap "github.com/emersion/go-imap/v2/imapserver"
 
 	"github.com/mohamedboukari/bunmail-mailbox/internal/mailboxes"
+	"github.com/mohamedboukari/bunmail-mailbox/internal/messages"
 	"github.com/mohamedboukari/bunmail-mailbox/internal/users"
 )
 
@@ -43,10 +44,24 @@ type Folders interface {
 	Status(ctx context.Context, userID int64, name string) (mailboxes.Status, error)
 }
 
+// Messages is what the server needs from the messages service.
+type Messages interface {
+	UIDs(ctx context.Context, userID, mailboxID int64, after uint32) ([]uint32, error)
+	Get(ctx context.Context, userID, mailboxID int64, uids []uint32) ([]messages.Message, error)
+	// Open returns messages.ErrDamaged when the bytes are not there any more.
+	Open(ctx context.Context, message *messages.Message) (messages.Raw, error)
+}
+
+// Services are the features the server gives access to.
+type Services struct {
+	Accounts Accounts
+	Folders  Folders
+	Messages Messages
+}
+
 // Server is the IMAP server.
 type Server struct {
-	accounts Accounts
-	folders  Folders
+	services Services
 	tls      *tls.Config
 	// slots holds one item for each open connection.
 	slots  chan struct{}
@@ -55,14 +70,13 @@ type Server struct {
 
 // NewServer returns a Server with the certificate in the two PEM files. It
 // fails when they cannot be used, because there is no unencrypted IMAP.
-func NewServer(certFile, keyFile string, accounts Accounts, folders Folders, logger *slog.Logger) (*Server, error) {
+func NewServer(certFile, keyFile string, services Services, logger *slog.Logger) (*Server, error) {
 	certificate, err := loadCertificate(certFile, keyFile, logger)
 	if err != nil {
 		return nil, err
 	}
 	return &Server{
-		accounts: accounts,
-		folders:  folders,
+		services: services,
 		tls:      &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: certificate.get},
 		slots:    make(chan struct{}, maxConnections),
 		logger:   logger,

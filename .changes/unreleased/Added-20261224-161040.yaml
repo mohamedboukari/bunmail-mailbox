@@ -1,0 +1,5 @@
+kind: Added
+body: 'Mail apps can download messages: whole or a part of them, exactly as they were received, also over a slow line. New mail shows up after the next command, and messages can be searched by number, flag, arrival date and size.'
+time: 2026-12-24T16:10:40.03163+01:00
+custom:
+    Issue: "9"

@@ -3,6 +3,7 @@ package imapserver
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 
 	"github.com/emersion/go-imap/v2"
@@ -18,9 +19,26 @@ const maxPatternLength = 1000
 // openFolder is the folder a client has selected.
 type openFolder struct {
 	id int64
+	// uids are the messages the client knows about, in ascending order. The
+	// place in this list is the sequence number, which must not change behind
+	// the client's back.
+	uids []uint32
 	// readOnly is set by EXAMINE. The library passes on the commands that
 	// change something all the same, so each of them has to look at it.
 	readOnly bool
+}
+
+// count returns the number of messages, which fits: a UID is 32 bits too.
+func (f *openFolder) count() uint32 {
+	return uint32(len(f.uids)) //nolint:gosec // See above.
+}
+
+// last returns the highest UID, or 0.
+func (f *openFolder) last() uint32 {
+	if len(f.uids) == 0 {
+		return 0
+	}
+	return f.uids[len(f.uids)-1]
 }
 
 var (
@@ -67,7 +85,7 @@ func (s *session) List(w *goimap.ListWriter, reference string, patterns []string
 
 	ctx, cancel := s.command()
 	defer cancel()
-	folders, err := s.server.folders.List(ctx, s.login.UserID)
+	folders, err := s.server.services.Folders.List(ctx, s.login.UserID)
 	if err != nil {
 		return s.failed(ctx, "LIST", err)
 	}
@@ -129,12 +147,21 @@ func (s *session) Select(name string, options *imap.SelectOptions) (*imap.Select
 	if err != nil {
 		return nil, err
 	}
-	s.open = &openFolder{id: status.ID, readOnly: options.ReadOnly}
+	ctx, cancel := s.command()
+	defer cancel()
+	uids, err := s.server.services.Messages.UIDs(ctx, s.login.UserID, status.ID, 0)
+	if err != nil {
+		return nil, s.failed(ctx, "SELECT", err)
+	}
+	// A message that arrived since the status would be higher than UIDNEXT,
+	// which cannot be. Poll reports it after the next command.
+	known, _ := slices.BinarySearch(uids, status.UIDNext)
+	s.open = &openFolder{id: status.ID, uids: uids[:known], readOnly: options.ReadOnly}
 	return &imap.SelectData{
 		Flags: systemFlags,
 		// None can be changed before there is STORE (#10).
 		PermanentFlags: nil,
-		NumMessages:    status.Messages,
+		NumMessages:    s.open.count(),
 		UIDNext:        imap.UID(status.UIDNext),
 		UIDValidity:    status.UIDValidity,
 	}, nil
@@ -175,7 +202,7 @@ func (s *session) Unsubscribe(name string) error {
 func (s *session) status(command, name string) (mailboxes.Status, error) {
 	ctx, cancel := s.command()
 	defer cancel()
-	status, err := s.server.folders.Status(ctx, s.login.UserID, name)
+	status, err := s.server.services.Folders.Status(ctx, s.login.UserID, name)
 	if errors.Is(err, mailboxes.ErrNoMailbox) {
 		return mailboxes.Status{}, errNoMailbox
 	}

@@ -134,3 +134,38 @@ func (s *Store) addBlob(ctx context.Context, digest [sha256.Size]byte, key strin
 	}
 	return nil
 }
+
+// uids returns the UIDs of a folder that are higher than after.
+func (s *Store) uids(ctx context.Context, userID, mailboxID int64, after uint32) ([]uint32, error) {
+	const query = "SELECT uid FROM messages WHERE user_id = $1 AND mailbox_id = $2 AND uid > $3 ORDER BY uid"
+	rows, err := s.pool.Query(ctx, query, userID, mailboxID, after)
+	if err != nil {
+		return nil, fmt.Errorf("list uids: %w", err)
+	}
+	uids, err := pgx.CollectRows(rows, pgx.RowTo[uint32])
+	if err != nil {
+		return nil, fmt.Errorf("list uids: %w", err)
+	}
+	return uids, nil
+}
+
+// get returns messages of a folder, by ascending UID.
+func (s *Store) get(ctx context.Context, userID, mailboxID int64, uids []uint32) ([]Message, error) {
+	const query = `
+		SELECT m.uid, m.size, m.internal_date, m.flags, b.storage_key
+		FROM messages m JOIN message_blobs b ON b.sha256 = m.blob_id
+		WHERE m.user_id = $1 AND m.mailbox_id = $2 AND m.uid = ANY ($3::bigint[])
+		ORDER BY m.uid`
+	rows, err := s.pool.Query(ctx, query, userID, mailboxID, uids)
+	if err != nil {
+		return nil, fmt.Errorf("get messages: %w", err)
+	}
+	found, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (m Message, err error) {
+		err = row.Scan(&m.UID, &m.Size, &m.InternalDate, &m.Flags, &m.blobKey)
+		return m, err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("get messages: %w", err)
+	}
+	return found, nil
+}

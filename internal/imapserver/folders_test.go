@@ -12,9 +12,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/mohamedboukari/bunmail-mailbox/internal/db"
 	"github.com/mohamedboukari/bunmail-mailbox/internal/db/dbtest"
 	"github.com/mohamedboukari/bunmail-mailbox/internal/mailboxes"
+	"github.com/mohamedboukari/bunmail-mailbox/internal/messages"
 	"github.com/mohamedboukari/bunmail-mailbox/internal/users"
 	"github.com/mohamedboukari/bunmail-mailbox/migrations"
 )
@@ -29,18 +32,21 @@ func talk(t *testing.T, address, user, password string) func(command string) []s
 	}
 	t.Cleanup(func() { conn.Close() })
 	conn.SetDeadline(time.Now().Add(30 * time.Second))
-	lines := bufio.NewScanner(conn)
-	lines.Scan()
+	lines := bufio.NewReader(conn)
+	lines.ReadString('\n')
 	send := func(command string) (answer []string) {
 		io.WriteString(conn, "a "+command+"\r\n")
-		for lines.Scan() {
-			answer = append(answer, lines.Text())
-			if strings.HasPrefix(lines.Text(), "a ") {
+		for {
+			line, err := lines.ReadString('\n')
+			if err != nil {
+				t.Fatalf("%s: the connection ended after %q", command, answer)
+			}
+			// A line of a message may end in another way, which stays visible.
+			answer = append(answer, strings.TrimSuffix(line, "\r\n"))
+			if strings.HasPrefix(line, "a ") {
 				return answer
 			}
 		}
-		t.Fatalf("%s: the connection ended after %q", command, answer)
-		return nil
 	}
 	if answer := send("LOGIN " + user + " " + password); !strings.HasPrefix(answer[0], "a OK") {
 		t.Fatalf("LOGIN = %q", answer)
@@ -48,9 +54,26 @@ func talk(t *testing.T, address, user, password string) func(command string) []s
 	return send
 }
 
-// startMail serves two users on a real database. Alice has four messages and
-// some folders of her own, Bob has one message and the folder Secret.
-func startMail(t *testing.T) (server *testServer, alice, bob func(string) []string) {
+// testMail is a server with a real database and real files.
+type testMail struct {
+	*testServer
+	pool     *pgxpool.Pool
+	address  string
+	messages *messages.Service
+	// files is where the raw messages are.
+	files string
+	// alice and bob send a command over a connection of that user.
+	alice, bob func(command string) []string
+	// aliceID and bobID are their users.
+	aliceID, bobID int64
+	// passwords holds the app password of each address.
+	passwords map[string]string
+}
+
+// startMail serves two users. Alice has four messages and some folders of her
+// own, Bob has one message and the folder Secret. The files of these messages
+// are missing.
+func startMail(t *testing.T) *testMail {
 	t.Helper()
 	pool, err := db.Open(t.Context(), dbtest.NewDatabase(t))
 	if err != nil {
@@ -66,7 +89,13 @@ func startMail(t *testing.T) (server *testServer, alice, bob func(string) []stri
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
-	server = startWith(t, accounts, folders, listener, 10)
+	mail := &testMail{pool: pool, address: listener.Addr().String(), files: t.TempDir(), passwords: map[string]string{}}
+	blobs, err := messages.NewDiskBlobs(mail.files)
+	if err != nil {
+		t.Fatalf("open blobs: %v", err)
+	}
+	mail.messages = messages.NewService(messages.NewStore(pool), blobs)
+	mail.testServer = startWith(t, Services{Accounts: accounts, Folders: folders, Messages: mail.messages}, listener, 10)
 
 	logIn := func(address string) func(string) []string {
 		if _, err := accounts.Create(t.Context(), address); err != nil {
@@ -76,9 +105,10 @@ func startMail(t *testing.T) (server *testServer, alice, bob func(string) []stri
 		if err != nil {
 			t.Fatalf("add app password: %v", err)
 		}
-		return talk(t, listener.Addr().String(), address, password.Reveal())
+		mail.passwords[address] = password.Reveal()
+		return talk(t, mail.address, address, password.Reveal())
 	}
-	alice, bob = logIn("alice@example.com"), logIn("bob@example.com")
+	mail.alice, mail.bob = logIn("alice@example.com"), logIn("bob@example.com")
 	for _, statement := range []string{
 		`UPDATE mailboxes SET uid_validity = 77, next_uid = 9`,
 		`INSERT INTO mailboxes (user_id, name, uid_validity)
@@ -95,13 +125,17 @@ func startMail(t *testing.T) (server *testServer, alice, bob func(string) []stri
 			t.Fatalf("insert mail: %v", err)
 		}
 	}
-	return server, alice, bob
+	const ids = "SELECT min(id) FILTER (WHERE address LIKE 'alice%'), min(id) FILTER (WHERE address LIKE 'bob%') FROM users"
+	if err := pool.QueryRow(t.Context(), ids).Scan(&mail.aliceID, &mail.bobID); err != nil {
+		t.Fatalf("read users: %v", err)
+	}
+	return mail
 }
 
 func TestFolders(t *testing.T) {
 	t.Parallel()
 
-	server, alice, bob := startMail(t)
+	mail := startMail(t)
 	const (
 		noMailbox = "a NO [NONEXISTENT] No such mailbox"
 		readOnly  = "a NO [CANNOT] The mailbox was opened read-only"
@@ -190,19 +224,19 @@ func TestFolders(t *testing.T) {
 		{"bob", "SELECT Projects", []string{noMailbox}},
 	}
 	for _, tt := range tests {
-		send := alice
+		send := mail.alice
 		if tt.as == "bob" {
-			send = bob
+			send = mail.bob
 		}
 		if got := send(tt.command); !slices.Equal(got, tt.want) {
 			t.Errorf("%s: %.60s\n got %q\nwant %q", tt.as, tt.command, got, tt.want)
 		}
 	}
 
-	if got := alice("CAPABILITY")[0]; !strings.Contains(got, " SPECIAL-USE") || !strings.Contains(got, " CHILDREN") {
+	if got := mail.alice("CAPABILITY")[0]; !strings.Contains(got, " SPECIAL-USE") || !strings.Contains(got, " CHILDREN") {
 		t.Errorf("CAPABILITY = %q", got)
 	}
-	server.noProblems(t)
+	mail.noProblems(t)
 }
 
 func TestFoldersWithoutADatabase(t *testing.T) {
@@ -212,7 +246,7 @@ func TestFoldersWithoutADatabase(t *testing.T) {
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
-	server := startWith(t, &fakeAccounts{}, fakeFolders{down: errors.New("database is down")}, listener, 10)
+	server := startWith(t, Services{Accounts: &fakeAccounts{}, Folders: &fakeFolders{down: errors.New("database is down")}}, listener, 10)
 	send := talk(t, listener.Addr().String(), testAddress, testPassword)
 	commands := map[string]string{
 		"LIST": `LIST "" *`, "STATUS": "STATUS Private (MESSAGES)", "SELECT": "SELECT Private",
