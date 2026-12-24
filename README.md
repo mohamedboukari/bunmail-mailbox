@@ -2,7 +2,7 @@
 
 Personal, self-hosted mailboxes for every address on your domain, readable in any mail app (Apple Mail, Outlook, Thunderbird, the Gmail and Outlook phone apps), built on top of [BunMail](https://github.com/mohamedboukari/bunmail).
 
-> **Status: planning.** Nothing is runnable yet. The design is in [docs/plan.md](docs/plan.md) and the work is tracked in the [issues](https://github.com/mohamedboukari/bunmail-mailbox/issues).
+> **Status: in development, not usable yet.** The service receives and stores mail, but no mail app can read it until the IMAP server lands. The design is in [docs/plan.md](docs/plan.md) and the work is tracked in the [issues](https://github.com/mohamedboukari/bunmail-mailbox/issues).
 
 ## How it fits with BunMail
 

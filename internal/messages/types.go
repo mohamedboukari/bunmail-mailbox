@@ -1,6 +1,6 @@
-// Package messages stores the messages of every user. For now it holds one
-// operation, adding a message received by BunMail to a user's INBOX; the blob
-// store and the reads arrive with the next milestones (docs/plan.md).
+// Package messages stores the messages of every user: the raw bytes in a blob
+// store, everything else in PostgreSQL. For now it only takes in messages
+// received by BunMail; the reads arrive with the IMAP milestone (docs/plan.md).
 package messages
 
 import (

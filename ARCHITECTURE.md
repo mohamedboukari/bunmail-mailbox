@@ -2,7 +2,7 @@
 
 How bunmail-mailbox is built and how it fits next to BunMail. The full design rationale, IMAP feature phases and milestones are in [docs/plan.md](docs/plan.md); this file describes the structure the code follows.
 
-> **Status:** scaffolding. `cmd/mailboxd`, `internal/config`, `internal/db`, `internal/logx`, the BunMail API client in `internal/bunmail`, `migrations/`, the webhook receiver of `internal/ingest` and the store of `internal/messages` that adds a received message to an INBOX (none of the three wired into `cmd/mailboxd` yet) exist; every other package below is planned and lands with its milestone.
+> **Status:** `cmd/mailboxd` receives mail: it takes BunMail's webhook and stores each message for its recipients. The catch-up poll, the spam check, account management, the IMAP server and `internal/middleware` are planned and land with their milestones.
 
 ## Components
 
@@ -39,15 +39,15 @@ Ingest (internal/ingest: webhook -> raw fetch -> store per user)
 1. A message reaches BunMail on port 25 (MX). BunMail applies its STARTTLS, DNSBL and rate limit checks and stores the exact bytes and the envelope recipients (BunMail 0.15.0 or later).
 2. BunMail POSTs the HMAC-signed `email.received` webhook to bunmail-mailbox's internal URL.
 3. `ingest` verifies the signature and timestamp **before anything else** (see "Webhook receiver" below), answers BunMail at once and queues the inbound email id; a worker then fetches the envelope recipients (`GET /api/v1/inbound/:id`) and the message itself (`/:id/raw`) with the BunMail admin key (see "BunMail client" below).
-4. rspamd scores the message; likely spam goes to `Junk` instead of `INBOX` (if rspamd is down, `INBOX` and a warning).
-5. For each **envelope recipient** (RCPT TO, never the `To:` or `Cc:` headers) that belongs to a user, it writes the blob once (named by sha256) and adds a `messages` row to that user's mailbox, keyed on (user, BunMail inbound id) so a retried webhook never creates a second copy, and never brings back a message the user deleted. Recipients without a mailbox are ignored and logged, or go to the optional catch-all user.
+4. (Planned, #21) rspamd scores the message; likely spam goes to `Junk` instead of `INBOX` (if rspamd is down, `INBOX` and a warning).
+5. For each **envelope recipient** (RCPT TO, never the `To:` or `Cc:` headers) that belongs to a user, it writes the blob once (named by sha256) and adds a `messages` row to that user's mailbox, keyed on (user, BunMail inbound id) so a retried webhook never creates a second copy, and never brings back a message the user deleted. Recipients without a mailbox are ignored and logged, or go to the optional catch-all user (`INGEST_CATCHALL_ADDRESS`). A disabled user still receives mail: disabling stops the login, and nothing is missing when they are enabled again.
 6. Sessions selecting that mailbox are notified (IDLE).
 
-A periodic catch-up job lists BunMail's inbound mail and runs steps 3 to 6 for anything not stored yet, so mail sent while bunmail-mailbox was down longer than BunMail's webhook retries (about 81 minutes) still arrives.
+A periodic catch-up job (planned, #24) lists BunMail's inbound mail and runs steps 3 to 6 for anything not stored yet, so mail sent while bunmail-mailbox was down longer than BunMail's webhook retries (about 81 minutes) still arrives.
 
 ### Webhook receiver
 
-`internal/ingest/handler.go` is the only HTTP endpoint. It checks a request in order of cost and trust, and stops at the first failure:
+`internal/ingest/handler.go` is the only HTTP endpoint, `POST /webhooks/bunmail` on `WEBHOOK_LISTEN_ADDR`. It checks a request in order of cost and trust, and stops at the first failure:
 
 1. `POST` only (`405` otherwise).
 2. `X-BunMail-Signature` and `X-BunMail-Timestamp` present, and the timestamp within `WEBHOOK_TOLERANCE_SECONDS` of the local clock in either direction (`401`). No body byte is read before this.
@@ -58,6 +58,15 @@ A periodic catch-up job lists BunMail's inbound mail and runs steps 3 to 6 for a
 7. The id goes to the ingest queue and the answer is `202`. A full queue answers `503`, and BunMail retries.
 
 A refused request gets a bare status code. The reason is logged at `warn` with the remote address, and never the secret, the signature, a header value or anything from the body.
+
+### Ingest worker
+
+`internal/ingest/service.go` works off the queue one message at a time, so the UIDs of a mailbox follow the order of the events.
+
+- It asks BunMail for the envelope recipients, finds their users, and drops those who already received the message. The message itself is only downloaded when someone still needs it.
+- The raw bytes are on disk, flushed, before any row points at them. Each user's copy is one transaction, and a failure for one user does not keep the others from their mail.
+- A temporary failure is tried again after 1, 5 and 30 seconds, or later when BunMail asks for it (at most a minute). A message BunMail no longer has, one that is too large, a refused key and a user without an `INBOX` are not tried again.
+- The queue is in memory (1000 events). Whatever is still in it at a stop, or failed every attempt, is still in BunMail, where the catch-up poll will find it.
 
 ### BunMail client
 
@@ -79,13 +88,13 @@ Mail apps send through BunMail's SMTP submission (465 or 587), authenticated wit
 ## Layout
 
 ```
-cmd/mailboxd/main.go            wiring, graceful shutdown
+cmd/mailboxd/                   main.go (start, stop), serve.go (wiring)
 internal/
   config/      config.go, env.go, imap.go, bunmail.go, database.go
   db/          db.go (pool), migrate.go
   users/       service.go, store.go, password.go (argon2id), types.go
   mailboxes/   service.go, store.go, types.go
-  messages/    service.go, store.go, types.go
+  messages/    service.go, store.go, blobs.go (raw bytes on disk), types.go
   ingest/      handler.go, service.go
   bunmail/     client.go, inbound.go, sending_keys.go, types.go
   imapserver/  server.go, session.go, ...
@@ -128,14 +137,14 @@ How the constraints carry the rules:
 - **A blob is never deleted while a message points to it** (restrict). Removing unreferenced blobs is the periodic sweep's job.
 - **De-duplication:** `ingested_messages` remembers every BunMail message a user received, written in the same transaction as the `messages` row, so a retried webhook or the catch-up poll cannot store a message twice. Deleting a message leaves its record, so a deleted message never comes back. Records are kept until the user is deleted: they are small, and removing them by age could forget a message the catch-up still sees. The unique index on `messages` is a second guard. Several recipients of one message each get a row, all pointing at the same blob. A copy made inside the mailbox (COPY) must leave `bunmail_inbound_id` null on the new row.
 
-The blob store is a directory on a volume (S3 can be added behind the same interface). A blob is written first (temp file, fsync, rename), then its row; a periodic sweep removes blobs no message points to. Backups cover the database and the blob directory.
+The blob store is a directory on a volume (`BLOB_DIR`; S3 can be added behind the same interface), one file per message at `<first 2 hex digits>/<other 62>`, readable by the service user only. A blob is written first (temp file, fsync, rename), then its row; a periodic sweep that removes blobs no message points to is planned. Backups cover the database and the blob directory.
 
 ## Ports
 
 | Port | Who listens | Purpose |
 | --- | --- | --- |
 | 993 | bunmail-mailbox | IMAP over implicit TLS, the only port it publishes |
-| internal HTTP (planned) | bunmail-mailbox | `email.received` webhook, reachable from BunMail only, never published |
+| 8080 (internal) | bunmail-mailbox | `email.received` webhook, reachable from BunMail only, never published |
 | 11333 (internal) | rspamd | spam check called by `ingest`, never published |
 | 25 | BunMail | inbound mail from the internet; bunmail-mailbox never listens on 25 |
 | 465 / 587 | BunMail | SMTP submission from mail apps |
@@ -143,7 +152,7 @@ The blob store is a directory on a volume (S3 can be added behind the same inter
 ## Deployment
 
 - One static binary (`CGO_ENABLED=0`, `-trimpath`) in a distroless `static` image running as non-root (UID 65532), published to `ghcr.io/mohamedboukari/bunmail-mailbox` for linux/amd64 and linux/arm64 with build provenance attestations.
-- Runs next to BunMail with its own PostgreSQL database (or schema), a volume for the blob store and an rspamd container. Configuration comes from the environment only; see [.env.example](.env.example).
+- Runs next to BunMail with its own PostgreSQL database (or schema), a volume for the blob store (writable by UID 65532; the service refuses to start otherwise) and an rspamd container. Configuration comes from the environment only; see [.env.example](.env.example).
 - TLS: bunmail-mailbox reads the certificate and key files itself (the reverse proxy only does HTTP) and reloads them on renewal.
 - In BunMail: create an admin key for bunmail-mailbox and an `email.received` webhook pointing at its internal URL. BunMail refuses webhook URLs on private addresses by default, so list the mailbox app's host in BunMail's `WEBHOOK_TRUSTED_INTERNAL_HOSTS`; the port stays unpublished.
 - Releases are cut by tagging `vX.Y.Z` after the changie release PR; GoReleaser builds the archives and images (see `.claude/skills/release/SKILL.md`).

@@ -2,6 +2,7 @@ package messages
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 
@@ -99,4 +100,37 @@ func (s *Store) AddToInbox(ctx context.Context, d *Delivery) (stored bool, err e
 		return false, fmt.Errorf("add to inbox: %w", err)
 	}
 	return stored, nil
+}
+
+// notIngested returns the given users without a record of the message, in the
+// order of their ids.
+func (s *Store) notIngested(ctx context.Context, inboundID string, userIDs []int64) ([]int64, error) {
+	const query = `
+		SELECT wanted.id FROM unnest($1::bigint[]) AS wanted (id)
+		WHERE NOT EXISTS (
+			SELECT 1 FROM ingested_messages i
+			WHERE i.user_id = wanted.id AND i.bunmail_inbound_id = $2
+		)
+		ORDER BY wanted.id`
+	rows, err := s.pool.Query(ctx, query, userIDs, inboundID)
+	if err != nil {
+		return nil, fmt.Errorf("query ingested messages: %w", err)
+	}
+	missing, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		return nil, fmt.Errorf("read ingested messages: %w", err)
+	}
+	return missing, nil
+}
+
+// addBlob records a blob that is already in the blob store. The digest names
+// the content, so a blob that is already known needs no change.
+func (s *Store) addBlob(ctx context.Context, digest [sha256.Size]byte, key string, size int64) error {
+	const insert = `
+		INSERT INTO message_blobs (sha256, size, storage_key) VALUES ($1, $2, $3)
+		ON CONFLICT (sha256) DO NOTHING`
+	if _, err := s.pool.Exec(ctx, insert, digest[:], size, key); err != nil {
+		return fmt.Errorf("record blob: %w", err)
+	}
+	return nil
 }

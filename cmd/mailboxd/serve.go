@@ -1,0 +1,120 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"sync"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/mohamedboukari/bunmail-mailbox/internal/bunmail"
+	"github.com/mohamedboukari/bunmail-mailbox/internal/config"
+	"github.com/mohamedboukari/bunmail-mailbox/internal/ingest"
+	"github.com/mohamedboukari/bunmail-mailbox/internal/messages"
+	"github.com/mohamedboukari/bunmail-mailbox/internal/users"
+)
+
+// webhookPath is where BunMail posts its events.
+const webhookPath = "/webhooks/bunmail"
+
+// ingestQueueSize is how many events may wait. One is only an id, so the
+// memory is negligible; when it is full BunMail retries later.
+const ingestQueueSize = 1000
+
+// ingestRetryWaits are the pauses between the attempts at one message. They
+// ride out a restart of BunMail or PostgreSQL without holding up the queue for
+// long.
+var ingestRetryWaits = []time.Duration{time.Second, 5 * time.Second, 30 * time.Second}
+
+// Limits of the webhook listener. BunMail sends a few hundred bytes and gives
+// up after 10 seconds, so a slower caller is not BunMail.
+const (
+	webhookReadTimeout    = 10 * time.Second
+	webhookWriteTimeout   = 10 * time.Second
+	webhookIdleTimeout    = time.Minute
+	webhookMaxHeaderBytes = 16 << 10
+	// shutdownTimeout stays under the 10 seconds Docker waits before it kills
+	// a container.
+	shutdownTimeout = 5 * time.Second
+)
+
+// serve wires the packages, then receives and stores mail until ctx is
+// cancelled. It returns nil on a clean stop.
+func serve(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, logger *slog.Logger) error {
+	blobs, err := messages.NewDiskBlobs(cfg.Storage.BlobDir)
+	if err != nil {
+		return err
+	}
+	bunMail, err := bunmail.New(cfg.BunMail.URL, cfg.BunMail.APIKey)
+	if err != nil {
+		return err
+	}
+	ingestService := ingest.NewService(
+		bunMail,
+		users.NewService(users.NewStore(pool)),
+		messages.NewService(messages.NewStore(pool), blobs),
+		ingest.Options{
+			QueueSize:  ingestQueueSize,
+			CatchAll:   cfg.Ingest.CatchAllAddress,
+			RetryWaits: ingestRetryWaits,
+		},
+		logger,
+	)
+
+	verifier := ingest.NewVerifier(cfg.Ingest.WebhookSecret, cfg.Ingest.WebhookTolerance, time.Now)
+	mux := http.NewServeMux()
+	mux.Handle(webhookPath, ingest.NewHandler(verifier, ingestService, logger))
+	server := &http.Server{
+		Handler:        mux,
+		ReadTimeout:    webhookReadTimeout,
+		WriteTimeout:   webhookWriteTimeout,
+		IdleTimeout:    webhookIdleTimeout,
+		MaxHeaderBytes: webhookMaxHeaderBytes,
+		ErrorLog:       slog.NewLogLogger(logger.Handler(), slog.LevelWarn),
+	}
+
+	// Listening here, and not in the goroutine below, makes a port that is
+	// taken stop the start.
+	var listen net.ListenConfig
+	listener, err := listen.Listen(ctx, "tcp", cfg.Ingest.WebhookListenAddr)
+	if err != nil {
+		return fmt.Errorf("listen for webhooks: %w", err)
+	}
+
+	// Stops the worker when the listener fails, as well as on shutdown.
+	workCtx, stopWork := context.WithCancel(ctx)
+	defer stopWork()
+	var work sync.WaitGroup
+	work.Go(func() { ingestService.Run(workCtx) })
+	served := make(chan error, 1)
+	go func() { served <- server.Serve(listener) }()
+
+	logger.InfoContext(ctx, "mailboxd started",
+		"version", version,
+		"webhook_addr", listener.Addr().String(),
+		"webhook_path", webhookPath,
+		"catch_all", cfg.Ingest.CatchAllAddress != "",
+	)
+
+	var failure error
+	select {
+	case err := <-served:
+		failure = fmt.Errorf("serve webhooks: %w", err)
+	case <-ctx.Done():
+		logger.InfoContext(ctx, "mailboxd stopping")
+		// ctx is already cancelled, and the requests under way get to finish.
+		shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), shutdownTimeout)
+		defer cancel()
+		if err := server.Shutdown(shutdownCtx); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			failure = fmt.Errorf("stop the webhook listener: %w", err)
+		}
+	}
+	stopWork()
+	work.Wait()
+	return failure
+}

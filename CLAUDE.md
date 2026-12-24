@@ -72,18 +72,18 @@ Ingest (internal/ingest: BunMail webhook → raw fetch → store per user)
 - **Database** (`internal/db/` and `migrations/`): connection pool, migration runner, SQL migrations.
 - **Config** (`internal/config/`): env parsing and validation; the service refuses to boot on a bad value.
 - **Helpers** (`internal/logx/`): shared helpers only (redaction, log context). See Boundaries.
-- **Entry point** (`cmd/mailboxd/main.go`): loads config, wires the packages, handles graceful shutdown.
+- **Entry point** (`cmd/mailboxd/`): `main.go` loads config and handles start and stop, `serve.go` wires the packages.
 
 ### Layout
 
 ```
-cmd/mailboxd/main.go            wiring, graceful shutdown
+cmd/mailboxd/                   main.go (start, stop), serve.go (wiring)
 internal/
   config/      config.go, env.go, imap.go, bunmail.go, database.go
   db/          db.go (pool), migrate.go
   users/       service.go, store.go, password.go (argon2id), types.go
   mailboxes/   service.go, store.go, types.go       (folders, UIDs, flags)
-  messages/    service.go, store.go, types.go       (raw bytes, blobs)
+  messages/    service.go, store.go, blobs.go, types.go   (raw bytes, blobs)
   ingest/      handler.go (webhook, thin), service.go
   bunmail/     client.go, inbound.go, sending_keys.go (BunMail API client)
   imapserver/  server.go, session.go, ...           (thin adapter over go-imap v2)
