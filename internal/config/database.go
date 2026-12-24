@@ -5,7 +5,7 @@ import (
 	"net/url"
 )
 
-// Environment variables read by loadDatabase.
+// Environment variables read by LoadDatabase.
 const envDatabaseURL = "DATABASE_URL"
 
 // Database holds the PostgreSQL settings.
@@ -15,10 +15,11 @@ type Database struct {
 	URL string
 }
 
-// loadDatabase reads the database section. Only the URL form is accepted
+// LoadDatabase reads the database section. It is exported for the commands that
+// manage accounts, which need nothing else. Only the URL form is accepted
 // (postgres://user:password@host:5432/name), not the keyword=value form, so
 // the check below can tell a real connection URL from a stray value.
-func loadDatabase(lookup LookupFunc) (Database, error) {
+func LoadDatabase(lookup LookupFunc) (Database, error) {
 	raw, err := requiredEnv(lookup, envDatabaseURL)
 	if err != nil {
 		return Database{}, err

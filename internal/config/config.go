@@ -28,7 +28,7 @@ type Config struct {
 // through the wrap.
 func Load(lookup LookupFunc) (Config, error) {
 	imap, imapErr := loadIMAP(lookup)
-	database, databaseErr := loadDatabase(lookup)
+	database, databaseErr := LoadDatabase(lookup)
 	ingest, ingestErr := loadIngest(lookup)
 	bunMail, bunMailErr := loadBunMail(lookup)
 	storage, storageErr := loadStorage(lookup)

@@ -90,7 +90,7 @@ Notes:
 
 ## 6. Accounts, logins and sending credentials
 
-- An admin creates users (an admin page or a CLI); no open signup.
+- An admin creates users with the `mailboxd user` and `mailboxd app-password` commands (an admin page can come later); no open signup.
 - Each user logs in to IMAP with their address and an **app password** (generated per device, revocable). There is no main account password until a web page needs one.
 - Sending, two options:
   1. **Simple (MVP):** at user creation, the mailbox app calls BunMail's API to create a key restricted to the user's address, and shows it once as the SMTP password. Two credentials per person (IMAP password, SMTP key).

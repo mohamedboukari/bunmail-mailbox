@@ -286,3 +286,36 @@ func TestMigrateStopsWhenCancelled(t *testing.T) {
 		t.Fatalf("Migrate() error = %v, want context.Canceled", err)
 	}
 }
+
+func TestCheckSchema(t *testing.T) {
+	t.Parallel()
+
+	pool := newTestPool(t)
+	first := fstest.MapFS{"0001_first.sql": {Data: []byte("CREATE TABLE first (id int);")}}
+	both := fstest.MapFS{"0001_first.sql": first["0001_first.sql"], "0002_second.sql": {Data: []byte("CREATE TABLE second (id int);")}}
+
+	if err := CheckSchema(t.Context(), pool, first); !errors.Is(err, ErrSchemaBehind) {
+		t.Errorf("CheckSchema() on an empty database error = %v, want ErrSchemaBehind", err)
+	}
+	var tables int
+	if err := pool.QueryRow(t.Context(), "SELECT count(*) FROM pg_tables WHERE schemaname = 'public'").Scan(&tables); err != nil || tables != 0 {
+		t.Errorf("%d tables, %v, want a check that changes nothing", tables, err)
+	}
+
+	if err := Migrate(t.Context(), pool, first, discardLogger()); err != nil {
+		t.Fatalf("Migrate() error = %v", err)
+	}
+	if err := CheckSchema(t.Context(), pool, first); err != nil {
+		t.Errorf("CheckSchema() after Migrate() error = %v", err)
+	}
+	if err := CheckSchema(t.Context(), pool, both); !errors.Is(err, ErrSchemaBehind) {
+		t.Errorf("CheckSchema() of a newer version error = %v, want ErrSchemaBehind", err)
+	}
+
+	if err := Migrate(t.Context(), pool, both, discardLogger()); err != nil {
+		t.Fatalf("Migrate() error = %v", err)
+	}
+	if err := CheckSchema(t.Context(), pool, first); !errors.Is(err, ErrUnknownMigration) {
+		t.Errorf("CheckSchema() of an older version error = %v, want ErrUnknownMigration", err)
+	}
+}
