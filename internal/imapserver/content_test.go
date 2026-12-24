@@ -91,30 +91,30 @@ func TestFetchDetails(t *testing.T) {
 
 		{"FETCH 5 BODY.PEEK[HEADER]", append(append([]string{"* 5 FETCH (BODY[HEADER] {" + strconv.Itoa(len(header)+4) + "}"}, headerLines...), fetched)},
 		{"FETCH 5 RFC822.HEADER", append(append([]string{"* 5 FETCH (RFC822.HEADER {" + strconv.Itoa(len(header)+4) + "}"}, headerLines...), fetched)},
-		{"FETCH 5 BODY[TEXT]<0.12>", section("BODY[TEXT]<0>", "--b\r\nContent")},
+		{"FETCH 5 BODY.PEEK[TEXT]<0.12>", section("BODY[TEXT]<0>", "--b\r\nContent")},
 		{"FETCH 5 BODY.PEEK[HEADER.FIELDS (SUBJECT message-id Missing)]", section(`BODY[HEADER.FIELDS ("SUBJECT" "message-id" "Missing")]`,
 			"Subject: =?utf-8?Q?caf=C3=A9?=\r\n again\r\nMessage-ID: <1@example.com>\r\n\r\n")},
-		{"FETCH 5 BODY[HEADER.FIELDS.NOT (From To Date Message-ID In-Reply-To Content-Type)]", section(
+		{"FETCH 5 BODY.PEEK[HEADER.FIELDS.NOT (From To Date Message-ID In-Reply-To Content-Type)]", section(
 			`BODY[HEADER.FIELDS.NOT ("From" "To" "Date" "Message-ID" "In-Reply-To" "Content-Type")]`, "Subject: =?utf-8?Q?caf=C3=A9?=\r\n again\r\n\r\n")},
 
-		{"FETCH 5 BODY[1]", section("BODY[1]", "h\xc3\xa9\r\nbye")},
-		{"FETCH 5 BODY[1.MIME]", section("BODY[1.MIME]", "Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n")},
-		{"FETCH 5 BODY[2]<1.2>", section("BODY[2]<1>", "UJ")},
-		{"FETCH 5 BODY[3]", section("BODY[3]", "From: bob@example.com\r\nSubject: inner\r\n\r\nhello")},
-		{"FETCH 5 BODY[3.HEADER]", section("BODY[3.HEADER]", "From: bob@example.com\r\nSubject: inner\r\n\r\n")},
-		{"FETCH 5 BODY[3.HEADER.FIELDS (Subject)]", section(`BODY[3.HEADER.FIELDS ("Subject")]`, "Subject: inner\r\n\r\n")},
-		{"FETCH 5 BODY[3.TEXT]", section("BODY[3.TEXT]", "hello")},
-		{"FETCH 5 BODY[3.1]", section("BODY[3.1]", "hello")},
-		{"FETCH 5 (BODY[2] BODY[3.1])", []string{"* 5 FETCH (BODY[2] {4}", "QUJD BODY[3.1] {5}", "hello)", fetched}},
+		{"FETCH 5 BODY.PEEK[1]", section("BODY[1]", "h\xc3\xa9\r\nbye")},
+		{"FETCH 5 BODY.PEEK[1.MIME]", section("BODY[1.MIME]", "Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n")},
+		{"FETCH 5 BODY.PEEK[2]<1.2>", section("BODY[2]<1>", "UJ")},
+		{"FETCH 5 BODY.PEEK[3]", section("BODY[3]", "From: bob@example.com\r\nSubject: inner\r\n\r\nhello")},
+		{"FETCH 5 BODY.PEEK[3.HEADER]", section("BODY[3.HEADER]", "From: bob@example.com\r\nSubject: inner\r\n\r\n")},
+		{"FETCH 5 BODY.PEEK[3.HEADER.FIELDS (Subject)]", section(`BODY[3.HEADER.FIELDS ("Subject")]`, "Subject: inner\r\n\r\n")},
+		{"FETCH 5 BODY.PEEK[3.TEXT]", section("BODY[3.TEXT]", "hello")},
+		{"FETCH 5 BODY.PEEK[3.1]", section("BODY[3.1]", "hello")},
+		{"FETCH 5 (BODY.PEEK[2] BODY.PEEK[3.1])", []string{"* 5 FETCH (BODY[2] {4}", "QUJD BODY[3.1] {5}", "hello)", fetched}},
 
 		// What does not exist is empty.
-		{"FETCH 5 BODY[4]", section("BODY[4]", "")},
-		{"FETCH 5 BODY[1.1]", section("BODY[1.1]", "")},
-		{"FETCH 5 BODY[1.HEADER]", section("BODY[1.HEADER]", "")},
-		{"FETCH 5 BODY[MIME]", section("BODY[MIME]", "")},
+		{"FETCH 5 BODY.PEEK[4]", section("BODY[4]", "")},
+		{"FETCH 5 BODY.PEEK[1.1]", section("BODY[1.1]", "")},
+		{"FETCH 5 BODY.PEEK[1.HEADER]", section("BODY[1.HEADER]", "")},
+		{"FETCH 5 BODY.PEEK[MIME]", section("BODY[MIME]", "")},
 
-		{"FETCH 6 BODY[1]", []string{"* 6 FETCH (BODY[1] {8}", "one", "two)", fetched}},
-		{"FETCH 6 RFC822.TEXT", []string{"* 6 FETCH (RFC822.TEXT {8}", "one", "two)", fetched}},
+		{"FETCH 6 BODY.PEEK[1]", []string{"* 6 FETCH (BODY[1] {8}", "one", "two)", fetched}},
+		{"FETCH 6 RFC822.TEXT", []string{`* 6 FETCH (FLAGS (\Seen) RFC822.TEXT {8}`, "one", "two)", fetched}},
 		{"FETCH 6 (ENVELOPE BODYSTRUCTURE)", []string{
 			`* 6 FETCH (ENVELOPE (NIL "plain" NIL NIL NIL NIL NIL NIL NIL NIL) BODYSTRUCTURE ("text" "plain" NIL NIL NIL "7bit" 8 1 NIL NIL NIL NIL))`, fetched,
 		}},

@@ -62,7 +62,7 @@ func (s *Store) list(ctx context.Context, userID int64) ([]Mailbox, error) {
 // or in none.
 func (s *Store) status(ctx context.Context, userID int64, name string) (Status, error) {
 	const query = `
-		SELECT b.id, b.name, coalesce(b.special_use, ''), b.uid_validity, b.next_uid,
+		SELECT b.id, b.name, coalesce(b.special_use, ''), b.uid_validity, b.next_uid, b.highest_modseq,
 			count(m.id),
 			count(m.id) FILTER (WHERE NOT '\Seen' = ANY (m.flags)),
 			count(m.id) FILTER (WHERE '\Deleted' = ANY (m.flags)),
@@ -73,7 +73,7 @@ func (s *Store) status(ctx context.Context, userID int64, name string) (Status, 
 		GROUP BY b.id`
 	var status Status
 	err := s.pool.QueryRow(ctx, query, userID, name).Scan(
-		&status.ID, &status.Name, &status.SpecialUse, &status.UIDValidity, &status.UIDNext,
+		&status.ID, &status.Name, &status.SpecialUse, &status.UIDValidity, &status.UIDNext, &status.ModSeq,
 		&status.Messages, &status.Unseen, &status.Deleted, &status.Size, &status.DeletedSize)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Status{}, ErrNoMailbox

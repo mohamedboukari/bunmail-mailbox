@@ -23,6 +23,8 @@ type openFolder struct {
 	// place in this list is the sequence number, which must not change behind
 	// the client's back.
 	uids []uint32
+	// modseq is the MODSEQ up to which the client knows all changes.
+	modseq int64
 	// readOnly is set by EXAMINE. The library passes on the commands that
 	// change something all the same, so each of them has to look at it.
 	readOnly bool
@@ -33,12 +35,10 @@ func (f *openFolder) count() uint32 {
 	return uint32(len(f.uids)) //nolint:gosec // See above.
 }
 
-// last returns the highest UID, or 0.
-func (f *openFolder) last() uint32 {
-	if len(f.uids) == 0 {
-		return 0
-	}
-	return f.uids[len(f.uids)-1]
+// number returns the sequence number of a message that the client knows.
+func (f *openFolder) number(uid uint32) uint32 {
+	place, _ := slices.BinarySearch(f.uids, uid)
+	return uint32(place) + 1 //nolint:gosec // See count.
 }
 
 var (
@@ -149,18 +149,21 @@ func (s *session) Select(name string, options *imap.SelectOptions) (*imap.Select
 	}
 	ctx, cancel := s.command()
 	defer cancel()
-	uids, err := s.server.services.Messages.UIDs(ctx, s.login.UserID, status.ID, 0)
+	uids, err := s.server.services.Messages.UIDs(ctx, s.login.UserID, status.ID)
 	if err != nil {
 		return nil, s.failed(ctx, "SELECT", err)
 	}
 	// A message that arrived since the status would be higher than UIDNEXT,
 	// which cannot be. Poll reports it after the next command.
 	known, _ := slices.BinarySearch(uids, status.UIDNext)
-	s.open = &openFolder{id: status.ID, uids: uids[:known], readOnly: options.ReadOnly}
+	s.open = &openFolder{id: status.ID, uids: uids[:known], modseq: status.ModSeq, readOnly: options.ReadOnly}
+	permanent := append(slices.Clone(systemFlags), imap.FlagWildcard) // Any keyword.
+	if options.ReadOnly {
+		permanent = nil
+	}
 	return &imap.SelectData{
-		Flags: systemFlags,
-		// None can be changed before there is STORE (#10).
-		PermanentFlags: nil,
+		Flags:          systemFlags,
+		PermanentFlags: permanent,
 		NumMessages:    s.open.count(),
 		UIDNext:        imap.UID(status.UIDNext),
 		UIDValidity:    status.UIDValidity,
@@ -173,9 +176,8 @@ func (s *session) Unselect() error {
 	return nil
 }
 
-// Expunge answers EXPUNGE, and is also called by CLOSE. There is nothing to
-// remove, because no message can be marked as deleted before there is STORE
-// (#10).
+// Expunge answers EXPUNGE, and is also called by CLOSE. It does not
+// remove anything yet, which is the second half of #10.
 func (s *session) Expunge(*goimap.ExpungeWriter, *imap.UIDSet) error {
 	if s.open.readOnly {
 		return errReadOnly

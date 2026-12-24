@@ -75,10 +75,9 @@ func (s *Service) Receive(ctx context.Context, inboundID string, receivedAt time
 	return stored, errors.Join(errs...)
 }
 
-// UIDs returns the UIDs in a folder of the user that are higher than after, in
-// ascending order.
-func (s *Service) UIDs(ctx context.Context, userID, mailboxID int64, after uint32) ([]uint32, error) {
-	return s.store.uids(ctx, userID, mailboxID, after)
+// UIDs returns the UIDs in a folder of the user, in ascending order.
+func (s *Service) UIDs(ctx context.Context, userID, mailboxID int64) ([]uint32, error) {
+	return s.store.uids(ctx, userID, mailboxID)
 }
 
 // Get returns the messages with these UIDs in a folder of the user, by

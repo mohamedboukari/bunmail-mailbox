@@ -32,41 +32,13 @@ var errDamaged = &imap.Error{
 	Text: "A message is damaged and cannot be read",
 }
 
-// Poll is called after each command, and tells the client about new messages.
-func (s *session) Poll(w *goimap.UpdateWriter, _ bool) error {
-	if s.open == nil {
-		return nil
-	}
-	ctx, cancel := s.command()
-	defer cancel()
-	added, err := s.server.services.Messages.UIDs(ctx, s.login.UserID, s.open.id, s.open.last())
-	if err != nil {
-		// The command itself has worked, and an error here would end the
-		// connection. The next command looks again.
-		_ = s.failed(ctx, "look for new mail", err)
-		return nil
-	}
-	if len(added) == 0 {
-		return nil
-	}
-	s.open.uids = append(s.open.uids, added...)
-	return w.WriteNumMessages(s.open.count())
-}
-
 // Fetch answers FETCH and UID FETCH.
 func (s *session) Fetch(w *goimap.FetchWriter, set imap.NumSet, options *imap.FetchOptions) error {
 	if imap.IsSearchRes(set) || len(options.BinarySection)+len(options.BinarySectionSize) > 0 {
 		return errNotAvailable
 	}
-	var uids []uint32
-	for i, uid := range s.open.uids {
-		if s.open.contains(set, i) {
-			uids = append(uids, uid)
-		}
-	}
-
 	damaged := false
-	for batch := range slices.Chunk(uids, batchSize) {
+	for batch := range slices.Chunk(s.open.in(set), batchSize) {
 		found, err := s.get("FETCH", batch)
 		if err != nil {
 			return err
@@ -87,6 +59,17 @@ func (s *session) Fetch(w *goimap.FetchWriter, set imap.NumSet, options *imap.Fe
 		return errDamaged
 	}
 	return nil
+}
+
+// in returns the UIDs of the messages in a set.
+func (f *openFolder) in(set imap.NumSet) []uint32 {
+	var uids []uint32
+	for i, uid := range f.uids {
+		if f.contains(set, i) {
+			uids = append(uids, uid)
+		}
+	}
+	return uids
 }
 
 // contains reports whether the message at place i of the list is in the set.
@@ -136,17 +119,18 @@ func (s *session) sendMessage(w *goimap.FetchWriter, message *messages.Message, 
 		}
 	}
 
-	place, _ := slices.BinarySearch(s.open.uids, message.UID)
-	answer := w.CreateMessage(uint32(place) + 1) //nolint:gosec // See count.
+	// Only now, because a message that cannot be read was not read.
+	withFlags := options.Flags
+	if marksSeen(options.BodySection) && s.markSeen(message) {
+		withFlags = true
+	}
+
+	answer := w.CreateMessage(s.open.number(message.UID))
 	if options.UID {
 		answer.WriteUID(imap.UID(message.UID))
 	}
-	if options.Flags {
-		flags := make([]imap.Flag, len(message.Flags))
-		for i, flag := range message.Flags {
-			flags[i] = imap.Flag(flag)
-		}
-		answer.WriteFlags(flags)
+	if withFlags {
+		answer.WriteFlags(imapFlags(message.Flags))
 	}
 	if options.InternalDate {
 		answer.WriteInternalDate(message.InternalDate.UTC())

@@ -81,7 +81,7 @@ func TestSearch(t *testing.T) {
 
 		{"SELECT Projects", []string{
 			"* OK [CLOSED] Previous mailbox is now closed", "* 0 EXISTS", "* 0 RECENT", "* OK [UIDVALIDITY 78] UIDs valid", "* OK [UIDNEXT 1] Predicted next UID",
-			`* FLAGS (\Answered \Flagged \Deleted \Seen \Draft)`, "* OK [PERMANENTFLAGS ()] Permanent flags", "a OK [READ-WRITE] SELECT completed",
+			`* FLAGS (\Answered \Flagged \Deleted \Seen \Draft)`, `* OK [PERMANENTFLAGS (\Answered \Flagged \Deleted \Seen \Draft \*)] Permanent flags`, "a OK [READ-WRITE] SELECT completed",
 		}},
 		{"SEARCH ALL", []string{"* SEARCH", searched}},
 		{"UID SEARCH *", []string{"* SEARCH", uidSearched}},

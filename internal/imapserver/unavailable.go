@@ -2,7 +2,6 @@ package imapserver
 
 import (
 	"github.com/emersion/go-imap/v2"
-	goimap "github.com/emersion/go-imap/v2/imapserver"
 )
 
 // errNotAvailable answers a command that is not built yet.
@@ -24,10 +23,6 @@ func (unavailable) Rename(string, string, *imap.RenameOptions) error { return er
 
 func (unavailable) Append(string, imap.LiteralReader, *imap.AppendOptions) (*imap.AppendData, error) {
 	return nil, errNotAvailable
-}
-
-func (unavailable) Store(*goimap.FetchWriter, imap.NumSet, *imap.StoreFlags, *imap.StoreOptions) error {
-	return errNotAvailable
 }
 
 func (unavailable) Copy(imap.NumSet, string) (*imap.CopyData, error) { return nil, errNotAvailable }

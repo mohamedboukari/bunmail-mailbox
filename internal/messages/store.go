@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -135,10 +136,10 @@ func (s *Store) addBlob(ctx context.Context, digest [sha256.Size]byte, key strin
 	return nil
 }
 
-// uids returns the UIDs of a folder that are higher than after.
-func (s *Store) uids(ctx context.Context, userID, mailboxID int64, after uint32) ([]uint32, error) {
-	const query = "SELECT uid FROM messages WHERE user_id = $1 AND mailbox_id = $2 AND uid > $3 ORDER BY uid"
-	rows, err := s.pool.Query(ctx, query, userID, mailboxID, after)
+// uids returns the UIDs of a folder.
+func (s *Store) uids(ctx context.Context, userID, mailboxID int64) ([]uint32, error) {
+	const query = "SELECT uid FROM messages WHERE user_id = $1 AND mailbox_id = $2 ORDER BY uid"
+	rows, err := s.pool.Query(ctx, query, userID, mailboxID)
 	if err != nil {
 		return nil, fmt.Errorf("list uids: %w", err)
 	}
@@ -168,4 +169,97 @@ func (s *Store) get(ctx context.Context, userID, mailboxID int64, uids []uint32)
 		return nil, fmt.Errorf("get messages: %w", err)
 	}
 	return found, nil
+}
+
+// changeFlags changes the flags of messages in one transaction.
+//
+// The row lock on the mailbox lasts until the commit, as in AddToInbox. So
+// changes become visible in the order of their MODSEQ: a session that has seen
+// 8 never misses a 7 that commits later.
+func (s *Store) changeFlags(ctx context.Context, userID, mailboxID int64, uids []uint32, change FlagChange) (result FlagResult, err error) {
+	const (
+		lock    = "SELECT highest_modseq FROM mailboxes WHERE user_id = $1 AND id = $2 FOR NO KEY UPDATE"
+		current = `
+			SELECT uid, flags FROM messages
+			WHERE user_id = $1 AND mailbox_id = $2 AND uid = ANY ($3::bigint[]) ORDER BY uid`
+		// An array cannot hold arrays of different lengths, so the flags of each
+		// message come as one text. No flag has a space.
+		update = `
+			UPDATE messages m SET flags = string_to_array(changed.flags, ' '), modseq = $3
+			FROM unnest($4::bigint[], $5::text[]) AS changed (uid, flags)
+			WHERE m.user_id = $1 AND m.mailbox_id = $2 AND m.uid = changed.uid`
+		advance = "UPDATE mailboxes SET highest_modseq = $3 WHERE user_id = $1 AND id = $2"
+	)
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx, lock, userID, mailboxID).Scan(&result.Before); err != nil {
+			return fmt.Errorf("lock mailbox: %w", err)
+		}
+		result.After = result.Before
+		rows, err := tx.Query(ctx, current, userID, mailboxID, uids)
+		if err != nil {
+			return fmt.Errorf("read flags: %w", err)
+		}
+		if result.Messages, err = pgx.CollectRows(rows, pgx.RowToStructByPos[MessageFlags]); err != nil {
+			return fmt.Errorf("read flags: %w", err)
+		}
+
+		var changedUIDs []uint32
+		var changedFlags []string
+		for i := range result.Messages {
+			message := &result.Messages[i]
+			flags, changed, err := change.apply(message.Flags)
+			if err != nil {
+				return err
+			}
+			if changed {
+				message.Flags = flags
+				changedUIDs = append(changedUIDs, message.UID)
+				changedFlags = append(changedFlags, strings.Join(flags, " "))
+			}
+		}
+		if len(changedUIDs) == 0 {
+			return nil
+		}
+		result.After++
+		if _, err := tx.Exec(ctx, update, userID, mailboxID, result.After, changedUIDs, changedFlags); err != nil {
+			return fmt.Errorf("write flags: %w", err)
+		}
+		if _, err := tx.Exec(ctx, advance, userID, mailboxID, result.After); err != nil {
+			return fmt.Errorf("advance modseq: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return FlagResult{}, fmt.Errorf("change flags: %w", err)
+	}
+	return result, nil
+}
+
+// changes returns the messages with a higher MODSEQ than since, and the highest
+// one of the folder. Both come from one statement, so they are from the same
+// moment. Most of the time nothing changed, and only the mailbox is read.
+func (s *Store) changes(ctx context.Context, userID, mailboxID, since int64) (modseq int64, changed []MessageFlags, err error) {
+	const query = `
+		SELECT b.highest_modseq, m.uid, m.flags
+		FROM mailboxes b LEFT JOIN messages m ON m.mailbox_id = b.id AND m.user_id = b.user_id AND m.modseq > $3
+		WHERE b.user_id = $1 AND b.id = $2 AND b.highest_modseq > $3
+		ORDER BY m.uid`
+	rows, err := s.pool.Query(ctx, query, userID, mailboxID, since)
+	if err != nil {
+		return 0, nil, fmt.Errorf("list changes: %w", err)
+	}
+	modseq = since
+	var uid *uint32
+	var flags []string
+	_, err = pgx.ForEachRow(rows, []any{&modseq, &uid, &flags}, func() error {
+		// There is no message when the changed ones are gone since.
+		if uid != nil {
+			changed = append(changed, MessageFlags{UID: *uid, Flags: flags})
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, nil, fmt.Errorf("list changes: %w", err)
+	}
+	return modseq, changed, nil
 }

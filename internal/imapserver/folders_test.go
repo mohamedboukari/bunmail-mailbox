@@ -137,18 +137,19 @@ func TestFolders(t *testing.T) {
 
 	mail := startMail(t)
 	const (
-		noMailbox = "a NO [NONEXISTENT] No such mailbox"
-		readOnly  = "a NO [CANNOT] The mailbox was opened read-only"
-		status    = "(MESSAGES RECENT UIDNEXT UIDVALIDITY UNSEEN DELETED SIZE DELETED-STORAGE)"
+		noMailbox  = "a NO [NONEXISTENT] No such mailbox"
+		readOnly   = "a NO [CANNOT] The mailbox was opened read-only"
+		changeable = `\Answered \Flagged \Deleted \Seen \Draft \*`
+		status     = "(MESSAGES RECENT UIDNEXT UIDVALIDITY UNSEEN DELETED SIZE DELETED-STORAGE)"
 	)
-	selected := func(messages, next, validity string) []string {
+	selected := func(messages, next, validity, permanent string) []string {
 		return []string{
 			"* " + messages + " EXISTS",
 			"* 0 RECENT",
 			"* OK [UIDVALIDITY " + validity + "] UIDs valid",
 			"* OK [UIDNEXT " + next + "] Predicted next UID",
 			`* FLAGS (\Answered \Flagged \Deleted \Seen \Draft)`,
-			"* OK [PERMANENTFLAGS ()] Permanent flags",
+			"* OK [PERMANENTFLAGS (" + permanent + ")] Permanent flags",
 		}
 	}
 	tests := []struct {
@@ -200,14 +201,14 @@ func TestFolders(t *testing.T) {
 		{"alice", "UNSUBSCRIBE Sent", []string{"a NO [CANNOT] Every mailbox is always subscribed"}},
 		{"alice", "UNSUBSCRIBE Nothing", []string{noMailbox}},
 
-		{"alice", "SELECT INBOX", append(selected("4", "9", "77"), "a OK [READ-WRITE] SELECT completed")},
+		{"alice", "SELECT INBOX", append(selected("4", "9", "77", changeable), "a OK [READ-WRITE] SELECT completed")},
 		{"alice", "EXPUNGE", []string{"a OK EXPUNGE completed"}},
-		{"alice", "EXAMINE Entw&APw-rfe", append(append([]string{"* OK [CLOSED] Previous mailbox is now closed"}, selected("0", "1", "78")...), "a OK [READ-ONLY] EXAMINE completed")},
+		{"alice", "EXAMINE Entw&APw-rfe", append(append([]string{"* OK [CLOSED] Previous mailbox is now closed"}, selected("0", "1", "78", "")...), "a OK [READ-ONLY] EXAMINE completed")},
 		{"alice", "EXPUNGE", []string{readOnly}},
 		{"alice", "CLOSE", []string{"a OK CLOSE completed"}},
-		{"alice", "SELECT INBOX", append(selected("4", "9", "77"), "a OK [READ-WRITE] SELECT completed")},
+		{"alice", "SELECT INBOX", append(selected("4", "9", "77", changeable), "a OK [READ-WRITE] SELECT completed")},
 		{"alice", "CLOSE", []string{"a OK CLOSE completed"}},
-		{"alice", "SELECT INBOX", append(selected("4", "9", "77"), "a OK [READ-WRITE] SELECT completed")},
+		{"alice", "SELECT INBOX", append(selected("4", "9", "77", changeable), "a OK [READ-WRITE] SELECT completed")},
 		{"alice", "UNSELECT", []string{"a OK UNSELECT completed"}},
 		{"alice", "SELECT Nothing", []string{noMailbox}},
 

@@ -242,10 +242,8 @@ func TestRead(t *testing.T) {
 		t.Fatalf("read the inbox: %v", err)
 	}
 
-	for after, want := range map[uint32][]uint32{0: {1, 2, 3}, 2: {3}, 3: {}, 1<<32 - 1: {}} {
-		if got, err := service.UIDs(t.Context(), alice, inbox, after); err != nil || !slices.Equal(got, want) {
-			t.Errorf("UIDs(after %d) = %v, %v, want %v", after, got, err, want)
-		}
+	if got, err := service.UIDs(t.Context(), alice, inbox); err != nil || !slices.Equal(got, []uint32{1, 2, 3}) {
+		t.Errorf("UIDs() = %v, %v, want 1 to 3", got, err)
 	}
 	found, err := service.Get(t.Context(), alice, inbox, []uint32{3, 99, 1})
 	if err != nil || len(found) != 2 || found[0].UID != 1 || found[1].UID != 3 {
@@ -260,7 +258,7 @@ func TestRead(t *testing.T) {
 		t.Errorf("Get(other folder) = %v, %v, want none", got, err)
 	}
 	// Bob knows the number of the folder, and gets nothing.
-	if got, err := service.UIDs(t.Context(), bob, inbox, 0); err != nil || len(got) != 0 {
+	if got, err := service.UIDs(t.Context(), bob, inbox); err != nil || len(got) != 0 {
 		t.Errorf("UIDs(bob) = %v, %v, want none", got, err)
 	}
 	if got, err := service.Get(t.Context(), bob, inbox, []uint32{1}); err != nil || len(got) != 0 {
@@ -313,10 +311,16 @@ func TestReadWithoutADatabase(t *testing.T) {
 
 	store, pool := newTestStore(t)
 	pool.Close()
-	if _, err := store.uids(t.Context(), 1, 1, 0); err == nil {
+	if _, err := store.uids(t.Context(), 1, 1); err == nil {
 		t.Error("uids() error = nil")
 	}
 	if _, err := store.get(t.Context(), 1, 1, []uint32{1}); err == nil {
 		t.Error("get() error = nil")
+	}
+	if _, _, err := store.changes(t.Context(), 1, 1, 0); err == nil {
+		t.Error("changes() error = nil")
+	}
+	if _, err := store.changeFlags(t.Context(), 1, 1, []uint32{1}, FlagChange{}); err == nil {
+		t.Error("changeFlags() error = nil")
 	}
 }

@@ -81,9 +81,9 @@ func TestListAndStatus(t *testing.T) {
 	alice, bob := addUser(t, pool, "alice@example.com"), addUser(t, pool, "bob@example.com")
 	const insert = `
 		WITH b AS (
-			INSERT INTO mailboxes (user_id, name, special_use, uid_validity, next_uid) VALUES
-				($1, 'b', NULL, 5, 1), ($1, 'A', NULL, 5, 1), ($1, 'Sent', '\Sent', 5, 1), ($1, 'INBOX', NULL, 4294967295, 4294967295),
-				($2, 'INBOX', NULL, 6, 2), ($2, 'Secret', NULL, 6, 1)
+			INSERT INTO mailboxes (user_id, name, special_use, uid_validity, next_uid, highest_modseq) VALUES
+				($1, 'b', NULL, 5, 1, 1), ($1, 'A', NULL, 5, 1, 1), ($1, 'Sent', '\Sent', 5, 1, 1), ($1, 'INBOX', NULL, 4294967295, 4294967295, 42),
+				($2, 'INBOX', NULL, 6, 2, 1), ($2, 'Secret', NULL, 6, 1, 1)
 			RETURNING id, user_id, name
 		), blob AS (
 			INSERT INTO message_blobs (sha256, size, storage_key) VALUES (sha256('x'), 1, 'x') RETURNING sha256
@@ -117,7 +117,7 @@ func TestListAndStatus(t *testing.T) {
 
 	got, err := service.Status(t.Context(), alice, "INBOX")
 	want := Status{
-		ID: got.ID, Name: "INBOX", UIDValidity: 4294967295, UIDNext: 4294967295,
+		ID: got.ID, Name: "INBOX", UIDValidity: 4294967295, UIDNext: 4294967295, ModSeq: 42,
 		Messages: 4, Unseen: 3, Deleted: 1, Size: 3000004320, DeletedSize: 300,
 	}
 	if err != nil || got != want {

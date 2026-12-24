@@ -46,10 +46,14 @@ type Folders interface {
 
 // Messages is what the server needs from the messages service.
 type Messages interface {
-	UIDs(ctx context.Context, userID, mailboxID int64, after uint32) ([]uint32, error)
+	UIDs(ctx context.Context, userID, mailboxID int64) ([]uint32, error)
 	Get(ctx context.Context, userID, mailboxID int64, uids []uint32) ([]messages.Message, error)
 	// Open returns messages.ErrDamaged when the bytes are not there any more.
 	Open(ctx context.Context, message *messages.Message) (messages.Raw, error)
+	// ChangeFlags returns messages.ErrBadFlag or messages.ErrFlagLimit for flags
+	// that are not accepted.
+	ChangeFlags(ctx context.Context, userID, mailboxID int64, uids []uint32, change messages.FlagChange) (messages.FlagResult, error)
+	Changes(ctx context.Context, userID, mailboxID, since int64) (modseq int64, changed []messages.MessageFlags, err error)
 }
 
 // Services are the features the server gives access to.
