@@ -80,6 +80,13 @@ type Message struct {
 	ReceivedAt time.Time `json:"receivedAt"`
 }
 
+// Page is one part of the list of received messages, oldest first.
+type Page struct {
+	Messages []Message
+	// Next is the id to continue after, or empty on the last page.
+	Next string
+}
+
 // SendingKey is an API key that lets one user send mail through BunMail.
 type SendingKey struct {
 	// ID identifies the key, for example to revoke it.

@@ -223,6 +223,18 @@ func TestLoad(t *testing.T) {
 			wantKeys: []string{envBlobDir},
 		},
 		{
+			name:     "catch-up interval below the minimum",
+			edit:     func(env map[string]string) { env[envCatchUpIntervalSeconds] = "59" },
+			wantErr:  []error{ErrInvalid},
+			wantKeys: []string{envCatchUpIntervalSeconds},
+		},
+		{
+			name:     "catch-up interval above the maximum",
+			edit:     func(env map[string]string) { env[envCatchUpIntervalSeconds] = "3601" },
+			wantErr:  []error{ErrInvalid},
+			wantKeys: []string{envCatchUpIntervalSeconds},
+		},
+		{
 			name:     "catch-all that is not an address",
 			edit:     func(env map[string]string) { env[envIngestCatchAll] = "everyone" },
 			wantErr:  []error{ErrInvalid},
@@ -309,16 +321,17 @@ func TestLoadIngest(t *testing.T) {
 		{
 			name: "defaults",
 			edit: func(map[string]string) {},
-			want: Ingest{WebhookListenAddr: ":8080", WebhookSecret: testWebhookSecret, WebhookTolerance: 5 * time.Minute},
+			want: Ingest{WebhookListenAddr: ":8080", WebhookSecret: testWebhookSecret, WebhookTolerance: 5 * time.Minute, CatchUpInterval: 5 * time.Minute},
 		},
 		{
-			name: "custom address, tolerance and catch-all",
+			name: "custom address, tolerance, catch-all and interval",
 			edit: func(env map[string]string) {
 				env[envWebhookListenAddr] = "127.0.0.1:9000"
 				env[envWebhookToleranceSeconds] = " 60 "
 				env[envIngestCatchAll] = " Info@Example.com "
+				env[envCatchUpIntervalSeconds] = "60"
 			},
-			want: Ingest{WebhookListenAddr: "127.0.0.1:9000", WebhookSecret: testWebhookSecret, WebhookTolerance: time.Minute, CatchAllAddress: "info@example.com"},
+			want: Ingest{WebhookListenAddr: "127.0.0.1:9000", WebhookSecret: testWebhookSecret, WebhookTolerance: time.Minute, CatchAllAddress: "info@example.com", CatchUpInterval: time.Minute},
 		},
 	}
 

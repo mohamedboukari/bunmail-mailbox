@@ -2,7 +2,7 @@
 
 How bunmail-mailbox is built and how it fits next to BunMail. The full design rationale, IMAP feature phases and milestones are in [docs/plan.md](docs/plan.md); this file describes the structure the code follows.
 
-> **Status:** `cmd/mailboxd` receives mail: it takes BunMail's webhook and stores each message for its recipients. The catch-up poll, the spam check, account management, the IMAP server and `internal/middleware` are planned and land with their milestones.
+> **Status:** `cmd/mailboxd` receives mail: it takes BunMail's webhook, looks for mail the webhook missed, and stores each message for its recipients. The spam check, account management, the IMAP server and `internal/middleware` are planned and land with their milestones.
 
 ## Components
 
@@ -43,7 +43,7 @@ Ingest (internal/ingest: webhook -> raw fetch -> store per user)
 5. For each **envelope recipient** (RCPT TO, never the `To:` or `Cc:` headers) that belongs to a user, it writes the blob once (named by sha256) and adds a `messages` row to that user's mailbox, keyed on (user, BunMail inbound id) so a retried webhook never creates a second copy, and never brings back a message the user deleted. Recipients without a mailbox are ignored and logged, or go to the optional catch-all user (`INGEST_CATCHALL_ADDRESS`). A disabled user still receives mail: disabling stops the login, and nothing is missing when they are enabled again.
 6. Sessions selecting that mailbox are notified (IDLE).
 
-A periodic catch-up job (planned, #24) lists BunMail's inbound mail and runs steps 3 to 6 for anything not stored yet, so mail sent while bunmail-mailbox was down longer than BunMail's webhook retries (about 81 minutes) still arrives.
+A periodic catch-up job lists BunMail's inbound mail and runs steps 3 to 6 for anything not stored yet, so mail sent while bunmail-mailbox was down longer than BunMail's webhook retries (about 81 minutes) still arrives.
 
 ### Webhook receiver
 
@@ -66,13 +66,25 @@ A refused request gets a bare status code. The reason is logged at `warn` with t
 - It asks BunMail for the envelope recipients, finds their users, and drops those who already received the message. The message itself is only downloaded when someone still needs it.
 - The raw bytes are on disk, flushed, before any row points at them. Each user's copy is one transaction, and a failure for one user does not keep the others from their mail.
 - A temporary failure is tried again after 1, 5 and 30 seconds, or later when BunMail asks for it (at most a minute). A message BunMail no longer has, one that is too large, a refused key and a user without an `INBOX` are not tried again.
-- The queue is in memory (1000 events). Whatever is still in it at a stop, or failed every attempt, is still in BunMail, where the catch-up poll will find it.
+- The queue is in memory (1000 events). Whatever is still in it at a stop, or failed every attempt, is still in BunMail, where the catch-up finds it.
+- A failure that hits several users is only final when it is for each of them, so one user without an `INBOX` never costs another their next attempt.
+
+### Catch-up
+
+`internal/ingest/catchup.go` runs at startup and then every 5 minutes (`INGEST_CATCHUP_INTERVAL_SECONDS`), next to the worker and through the same code.
+
+- It reads `GET /api/v1/inbound` oldest first, 10 messages at a time: `since` for the first page, then the `nextAfter` cursor. The list already names the envelope recipients, so a message that is stored costs no further request.
+- `ingest_state` keeps the received time of the last message it dealt with, saved after each page. Every run starts one hour before it, because a message with an earlier time can become visible after one with a later time. It never goes back past the installation: older mail in BunMail is not imported.
+- A temporary failure is tried again like in the worker. If it lasts, the run stops there and the next one continues from the same place, so no message is passed over. A message that can never be stored (gone from BunMail, too large) is logged once and passed.
+- When a page fails, it asks for one message at a time, in case BunMail cannot put the whole page together.
+- Each run logs one line: seen, ingested, skipped, failed and the duration.
 
 ### BunMail client
 
 `internal/bunmail` makes every call to BunMail, with one admin key. An admin key sees one BunMail workspace, so one bunmail-mailbox serves one workspace.
 
-- **Limits:** 60 seconds for a whole call, 32 MiB for a raw message (BunMail accepts 10 MiB), 64 MiB for a JSON answer. An answer over the limit or cut short is an error, never a shorter message.
+- **Limits:** 60 seconds for a whole call, 32 MiB for a raw message (BunMail accepts 10 MiB), 8 MiB for a JSON answer. An answer over the limit or cut short is an error, never a shorter message.
+- **Message bodies are dropped while they arrive.** BunMail puts the parsed body next to the recipients, and one hostile 10 MiB message can make that more than 100 MiB of JSON. Every JSON string is cut at 4096 characters on the way in, so the size of a body never decides whether its recipients can be read.
 - **Only BunMail's answers count:** the content type must match, so a proxy's error page is never stored as mail. Redirects are not followed, so the key never goes to another address.
 - **Errors** hold the status, BunMail's error code and how long it asks to wait (100 requests per minute and key by default), and never the key or the body.
 - **Sending keys** are always limited to one address. BunMail reads an empty list of senders as "any address", so an unusable address is refused before the call, and a key that comes back with more rights than asked for is revoked.
@@ -95,8 +107,8 @@ internal/
   users/       service.go, store.go, password.go (argon2id), types.go
   mailboxes/   service.go, store.go, types.go
   messages/    service.go, store.go, blobs.go (raw bytes on disk), types.go
-  ingest/      handler.go, service.go
-  bunmail/     client.go, inbound.go, sending_keys.go, types.go
+  ingest/      handler.go, service.go, catchup.go, store.go
+  bunmail/     client.go, inbound.go, sending_keys.go, shorten.go, types.go
   imapserver/  server.go, session.go, ...
   middleware/  throttle.go, context.go
   logx/        redact.go, context.go
@@ -127,7 +139,7 @@ Created by the files in `migrations/`. Every id is a `bigint` identity column un
 | `message_blobs` | `sha256` (`bytea`, 32 bytes, the primary key), `size`, `storage_key`, `created_at` | `storage_key` unique. The bytes live in the blob store on disk, never decoded or normalised |
 | `messages` | `id`, `user_id`, `mailbox_id`, `uid`, `blob_id`, `bunmail_inbound_id` (null for APPENDed mail), `size`, `internal_date`, `flags` (`text[]`: system flags and keywords), `modseq` | (`mailbox_id`, `user_id`) references `mailboxes`, on delete cascade. `blob_id` references `message_blobs`, on delete **restrict**. Unique (`mailbox_id`, `uid`). Unique (`user_id`, `bunmail_inbound_id`) where the id is not null |
 | `ingested_messages` | `user_id`, `bunmail_inbound_id`, `ingested_at` | Primary key (`user_id`, `bunmail_inbound_id`). `user_id` references `users`, on delete cascade. No link to `messages`, on purpose |
-| `ingest_state` | `id` (boolean, always true), `last_received_at`, `updated_at` | Exactly one row: the catch-up high-water mark (last BunMail `received_at` processed) |
+| `ingest_state` | `id` (boolean, always true), `started_at`, `last_received_at`, `updated_at` | Exactly one row: when the service was installed, and the catch-up high-water mark (last BunMail `received_at` processed) |
 | `schema_migrations` | `version`, `name`, `applied_at` | Written by the migration runner only |
 
 How the constraints carry the rules:
