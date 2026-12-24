@@ -109,7 +109,7 @@ func TestServeStoresMail(t *testing.T) {
 		t.Fatalf("migrate: %v", err)
 	}
 	const insert = `
-		WITH u AS (INSERT INTO users (address, password_hash) VALUES ('alice@example.com', 'hash') RETURNING id)
+		WITH u AS (INSERT INTO users (address) VALUES ('alice@example.com') RETURNING id)
 		INSERT INTO mailboxes (user_id, name, uid_validity) SELECT id, 'INBOX', 1 FROM u`
 	if _, err := conn.Exec(t.Context(), insert); err != nil {
 		t.Fatalf("add user: %v", err)

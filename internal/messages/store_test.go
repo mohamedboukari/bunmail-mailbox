@@ -51,7 +51,7 @@ func mustExec(t *testing.T, pool *pgxpool.Pool, statement string, args ...any) {
 func addUser(t *testing.T, pool *pgxpool.Pool, address string) int64 {
 	t.Helper()
 	var id int64
-	const insert = "INSERT INTO users (address, password_hash) VALUES ($1, 'hash') RETURNING id"
+	const insert = "INSERT INTO users (address) VALUES ($1) RETURNING id"
 	if err := pool.QueryRow(t.Context(), insert, address).Scan(&id); err != nil {
 		t.Fatalf("insert user: %v", err)
 	}

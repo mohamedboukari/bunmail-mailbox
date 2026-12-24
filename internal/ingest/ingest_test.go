@@ -77,7 +77,7 @@ func newSystem(t *testing.T, catchAll string) *system {
 	if err != nil {
 		t.Fatalf("NewDiskBlobs() error = %v", err)
 	}
-	s.service = NewService(client, users.NewService(users.NewStore(pool)),
+	s.service = NewService(client, users.NewService(users.NewStore(pool), nil),
 		messages.NewService(messages.NewStore(pool), blobs),
 		Options{QueueSize: 10, CatchAll: catchAll}, slog.New(slog.NewJSONHandler(s.logs, nil)))
 	s.catchUp = NewCatchUp(s.service, client, NewStore(pool), time.Minute)
@@ -169,7 +169,7 @@ func (s *system) receive(t *testing.T, id string, raw []byte, recipients ...stri
 func (s *system) addUser(t *testing.T, address, status string) {
 	t.Helper()
 	const insert = `
-		WITH u AS (INSERT INTO users (address, password_hash, status) VALUES ($1, 'hash', $2) RETURNING id)
+		WITH u AS (INSERT INTO users (address, status) VALUES ($1, $2) RETURNING id)
 		INSERT INTO mailboxes (user_id, name, uid_validity) SELECT id, 'INBOX', 1 FROM u`
 	if _, err := s.pool.Exec(t.Context(), insert, address, status); err != nil {
 		t.Fatalf("add user %s: %v", address, err)

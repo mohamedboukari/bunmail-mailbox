@@ -73,8 +73,8 @@ go-imap v2 is still in beta (`v2.0.0-beta.9` when this was written). We pin the 
 
 | Table             | Holds                                                                                                                                                            |
 | ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `users`         | email address, password hash (argon2id), status, created_at                                                                                                      |
-| `app_passwords` | per-device passwords (hashed), name, last used (mail apps cannot do 2FA)                                                                                         |
+| `users`         | email address, status, created_at (no main password: mail apps only use app passwords, see section 6)                                                            |
+| `app_passwords` | per-device passwords (hashed with argon2id), name, label (first group, not secret, finds the row), last used (mail apps cannot do 2FA)                           |
 | `mailboxes`     | per user: name (`INBOX`, `Sent`, `Drafts`, `Trash`, `Junk`, `Archive`, custom), SPECIAL-USE flag, UIDVALIDITY, next UID                              |
 | `messages`      | per mailbox: UID, blob id, BunMail inbound id (nullable: mail APPENDed to Sent or Drafts has none; unique per user when set), size, internal date, flags (`\Seen`, `\Answered`, `\Flagged`, `\Deleted`, `\Draft`), MODSEQ |
 | `message_blobs` | sha256 (the key), size, storage key; the bytes themselves live in the blob store                                                                               |
@@ -91,7 +91,7 @@ Notes:
 ## 6. Accounts, logins and sending credentials
 
 - An admin creates users (an admin page or a CLI); no open signup.
-- Each user logs in to IMAP with their address and an **app password** (generated per device, revocable).
+- Each user logs in to IMAP with their address and an **app password** (generated per device, revocable). There is no main account password until a web page needs one.
 - Sending, two options:
   1. **Simple (MVP):** at user creation, the mailbox app calls BunMail's API to create a key restricted to the user's address, and shows it once as the SMTP password. Two credentials per person (IMAP password, SMTP key).
   2. **Better (phase 2):** the mailbox app runs its own SMTP submission port, checks the user's password, and relays to BunMail with a service key. One password for everything, and the app can store a copy in `Sent` itself.

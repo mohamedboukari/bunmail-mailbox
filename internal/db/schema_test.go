@@ -67,7 +67,7 @@ func seedSchema(t *testing.T, pool *pgxpool.Pool) seed {
 	s := seed{blob: make([]byte, 32)}
 	s.blob[0] = 0xab
 
-	const insertUser = "INSERT INTO users (address, password_hash) VALUES ($1, 'hash') RETURNING id"
+	const insertUser = "INSERT INTO users (address) VALUES ($1) RETURNING id"
 	if err := pool.QueryRow(ctx, insertUser, "alice@example.com").Scan(&s.alice); err != nil {
 		t.Fatalf("insert alice: %v", err)
 	}
@@ -133,7 +133,7 @@ func TestSchemaUsers(t *testing.T) {
 	pool := newMigratedPool(t)
 	seedSchema(t, pool)
 
-	const insert = "INSERT INTO users (address, password_hash, status) VALUES ($1, 'hash', $2)"
+	const insert = "INSERT INTO users (address, status) VALUES ($1, $2)"
 	wantSQLError(t, pool, []string{codeUniqueViolation}, insert, "alice@example.com", "active")
 	wantSQLError(t, pool, []string{codeCheckViolation}, insert, "Alice@Example.com", "active")
 	wantSQLError(t, pool, []string{codeCheckViolation}, insert, "", "active")
@@ -243,8 +243,8 @@ func TestSchemaDeletingAUserRemovesTheirRowsOnly(t *testing.T) {
 	pool := newMigratedPool(t)
 	s := seedSchema(t, pool)
 
-	mustExec(t, pool, "INSERT INTO app_passwords (user_id, name, password_hash) VALUES ($1, 'phone', 'hash')", s.alice)
-	mustExec(t, pool, "INSERT INTO app_passwords (user_id, name, password_hash) VALUES ($1, 'laptop', 'hash')", s.bob)
+	mustExec(t, pool, "INSERT INTO app_passwords (user_id, name, label, password_hash) VALUES ($1, 'phone', 'ab12', 'hash')", s.alice)
+	mustExec(t, pool, "INSERT INTO app_passwords (user_id, name, label, password_hash) VALUES ($1, 'laptop', 'ab12', 'hash')", s.bob)
 	mustExec(t, pool, insertMessage, s.alice, s.aliceInbox, 1, s.blob, "inbound-1")
 	mustExec(t, pool, insertMessage, s.bob, s.bobInbox, 1, s.blob, "inbound-1")
 	mustExec(t, pool, insertIngested, s.alice, "inbound-1")
@@ -273,6 +273,27 @@ func TestSchemaDeletingAUserRemovesTheirRowsOnly(t *testing.T) {
 	if got := queryInt(t, pool, bobsMessages); got != 1 {
 		t.Errorf("bob's messages = %d, want 1", got)
 	}
+}
+
+func TestSchemaAppPasswords(t *testing.T) {
+	t.Parallel()
+
+	pool := newMigratedPool(t)
+	s := seedSchema(t, pool)
+
+	const insert = "INSERT INTO app_passwords (user_id, name, label, password_hash) VALUES ($1, $2, $3, 'hash')"
+	mustExec(t, pool, insert, s.alice, "phone", "ab12")
+	mustExec(t, pool, insert, s.bob, "phone", "ab12")
+	wantSQLError(t, pool, []string{codeUniqueViolation}, insert, s.alice, "phone", "cd34")
+	wantSQLError(t, pool, []string{codeUniqueViolation}, insert, s.alice, "laptop", "ab12")
+	for _, label := range []string{"", "abc", "abcde", "ABCD", "abcu", "ab-1"} {
+		wantSQLError(t, pool, []string{codeCheckViolation}, insert, s.alice, "laptop", label)
+	}
+
+	// A revoked password gives its name free, never its label.
+	mustExec(t, pool, "UPDATE app_passwords SET revoked_at = now() WHERE user_id = $1", s.alice)
+	mustExec(t, pool, insert, s.alice, "phone", "cd34")
+	wantSQLError(t, pool, []string{codeUniqueViolation}, insert, s.alice, "laptop", "ab12")
 }
 
 func TestSchemaIngestedMessages(t *testing.T) {
