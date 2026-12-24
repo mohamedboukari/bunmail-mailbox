@@ -82,19 +82,19 @@ func TestFetch(t *testing.T) {
 		{"UID FETCH 3:4,6,7 UID", []string{uidFetched}},
 
 		{"FETCH 5 BODY.PEEK[]", append(append([]string{"* 5 FETCH (BODY[] {24}"}, whole...), fetched)},
-		{"UID FETCH 9 RFC822", append(append([]string{"* 5 FETCH (UID 9 RFC822 {24}"}, whole...), uidFetched)},
-		{"FETCH 5 (UID BODY[]<13.6> BODY[]<22.100>)", []string{
+		{"UID FETCH 9 RFC822", append(append([]string{`* 5 FETCH (UID 9 FLAGS (\Seen) RFC822 {24}`}, whole...), uidFetched)},
+		{"FETCH 5 (UID BODY.PEEK[]<13.6> BODY.PEEK[]<22.100>)", []string{
 			"* 5 FETCH (UID 9 BODY[]<13> {6}", "\n", "A\x00\xff\n", ". BODY[]<22> {2}", "nd)", fetched,
 		}},
-		{"FETCH 6 BODY[]<1.10>", []string{"* 6 FETCH (BODY[]<1> {0}", ")", fetched}},
-		{"FETCH 6 BODY[]<9223372036854775807.9223372036854775807>", []string{"* 6 FETCH (BODY[]<9223372036854775807> {0}", ")", fetched}},
-		{"FETCH 6 BODY[]<0.9223372036854775807>", []string{"* 6 FETCH (BODY[]<0> {1}", "B)", fetched}},
+		{"FETCH 6 BODY.PEEK[]<1.10>", []string{"* 6 FETCH (BODY[]<1> {0}", ")", fetched}},
+		{"FETCH 6 BODY.PEEK[]<9223372036854775807.9223372036854775807>", []string{"* 6 FETCH (BODY[]<9223372036854775807> {0}", ")", fetched}},
+		{"FETCH 6 BODY.PEEK[]<0.9223372036854775807>", []string{"* 6 FETCH (BODY[]<0> {1}", "B)", fetched}},
 
-		// Reading does not mark as read before #10.
-		{"FETCH 5:6 FLAGS", []string{"* 5 FETCH (FLAGS ())", "* 6 FETCH (FLAGS ())", fetched}},
+		// Only the one that was read without PEEK.
+		{"FETCH 5:6 FLAGS", []string{`* 5 FETCH (FLAGS (\Seen))`, "* 6 FETCH (FLAGS ())", fetched}},
 
 		// The first four have no file. The others arrive all the same.
-		{"FETCH 4:6 (UID BODY[]<0.1>)", []string{"* 5 FETCH (UID 9 BODY[]<0> {1}", "S)", "* 6 FETCH (UID 10 BODY[]<0> {1}", "B)", corrupted}},
+		{"FETCH 4:6 (UID BODY.PEEK[]<0.1>)", []string{"* 5 FETCH (UID 9 BODY[]<0> {1}", "S)", "* 6 FETCH (UID 10 BODY[]<0> {1}", "B)", corrupted}},
 
 		{"FETCH 6 BINARY[1]", []string{refused}},
 		{"FETCH 6 BINARY.SIZE[1]", []string{refused}},
@@ -152,7 +152,7 @@ func TestBetweenUsers(t *testing.T) {
 		{"UID FETCH 1:4294967295 UID", []string{"* 1 FETCH (UID 1)", uidFetched}},
 		{"FETCH 1:4294967295 UID", []string{"* 1 FETCH (UID 1)", fetched}},
 		{"UID SEARCH ALL", []string{"* SEARCH 1", uidSearched}},
-		{"UID FETCH 9 BODY[]", []string{uidFetched}},
+		{"UID FETCH 9 BODY.PEEK[]", []string{uidFetched}},
 	})
 }
 
@@ -233,7 +233,7 @@ func (endless) Close() error { return nil }
 func startFake(t *testing.T, listener net.Listener, size int64, raw messages.Raw) (*testServer, *fakeMessages) {
 	t.Helper()
 	stored := &fakeMessages{message: messages.Message{UID: 1, Size: size}, raw: raw}
-	folders := &fakeFolders{inbox: mailboxes.Status{ID: 1, Messages: 1, UIDNext: 2, UIDValidity: 1}}
+	folders := &fakeFolders{inbox: mailboxes.Status{ID: 1, Messages: 1, UIDNext: 2, UIDValidity: 1, ModSeq: 1}}
 	return startWith(t, Services{Accounts: &fakeAccounts{}, Folders: folders, Messages: stored}, listener, 2), stored
 }
 
@@ -254,7 +254,7 @@ func fetchSlowly(t *testing.T, listener *pipeListener, wait time.Duration) (int6
 			}
 		}
 	}
-	io.WriteString(conn, "a FETCH 1 BODY[]\r\n")
+	io.WriteString(conn, "a FETCH 1 BODY.PEEK[]\r\n")
 	line, err := from.ReadString('\n')
 	if err != nil {
 		return 0, err
@@ -365,7 +365,7 @@ func TestMessagesWithoutADatabase(t *testing.T) {
 	if got := send("NOOP"); !slices.Equal(got, []string{"a OK NOOP completed"}) {
 		t.Errorf("NOOP = %q", got)
 	}
-	if !strings.Contains(server.logs.String(), `"command":"look for new mail"`) {
+	if !strings.Contains(server.logs.String(), `"command":"look for changes"`) {
 		t.Errorf("the failed look for new mail was not logged: %s", server.logs)
 	}
 	if got := send("SELECT INBOX"); !strings.HasPrefix(got[len(got)-1], unavailable) {

@@ -2,7 +2,7 @@
 
 How bunmail-mailbox is built and how it fits next to BunMail. The full design rationale, IMAP feature phases and milestones are in [docs/plan.md](docs/plan.md); this file describes the structure the code follows.
 
-> **Status:** `cmd/mailboxd` receives mail: it takes BunMail's webhook, looks for mail the webhook missed, and stores each message for its recipients. Accounts and app passwords are managed with the `mailboxd user` and `mailboxd app-password` commands. Mail apps can log in over IMAP, see their folders and read messages; changing and deleting them follows. The spam check and `internal/middleware` are planned and land with their milestones.
+> **Status:** `cmd/mailboxd` receives mail: it takes BunMail's webhook, looks for mail the webhook missed, and stores each message for its recipients. Accounts and app passwords are managed with the `mailboxd user` and `mailboxd app-password` commands. Mail apps can log in over IMAP, see their folders, read messages and change their flags; deleting them follows. The spam check and `internal/middleware` are planned and land with their milestones.
 
 ## Components
 
@@ -106,7 +106,9 @@ Mail apps connect to port 993 (implicit TLS), log in with the address and an app
 - **The parts of a message** are found by our own parser, `internal/rfc822`, each time they are asked for; nothing about them is stored. It only says where a part begins and ends, so what is sent are the bytes that were received. A list of messages reads only the header of each. The parser of the library is not used: it fails on broken mail and needs far too much memory for some messages.
 - **No message is an error.** Broken mail is common and has to be readable. A line in the header that is no field is skipped, and a part that cannot be taken apart is shown as plain text.
 - **Limits of the parser:** 50 levels, 1,000 parts, and 256 KiB of one header (1 MiB of all in a message). What lies behind them is still in the message, only not described.
-- **Reading does not set `\Seen`** before #10.
+- **Flags:** a mail app can change the five system flags and set keywords of its own (labels), at most 32 per message with 64 characters each. Downloading a message marks it as read, unless the client asks with `PEEK` or opened the folder read-only. When marking fails, the message is delivered all the same.
+- **Every change gets the next MODSEQ of its folder,** under the row lock of the mailbox that new mail takes too, so changes become visible in order. A session remembers the MODSEQ it has seen, and after each command asks for what came later: new mail, and flags changed by another device. It does not repeat its own changes, unless another one came in between.
+- **Large changes go in steps** of 1,000 messages, so new mail does not wait for all of them. When one step fails, the ones before it stay.
 - **`SEARCH`** works by number, flag, arrival date and size. A search in the text or the headers is refused until #17.
 - **On a stop** every client gets a `BYE` and has 3 seconds to take it.
 - **`go-imap` is a beta**, pinned to an exact version. Only `internal/imapserver` uses it. What the library does not do is done there: the limits before the login, waiting for sessions at a stop, and a context for each command.
@@ -136,11 +138,11 @@ internal/
   db/          db.go (pool), migrate.go
   users/       service.go, store.go, password.go (argon2id), types.go
   mailboxes/   service.go, store.go, types.go
-  messages/    service.go, store.go, blobs.go (raw bytes on disk), types.go
+  messages/    service.go, flags.go (rules for flags), store.go, blobs.go (raw bytes on disk), types.go
   rfc822/      parse.go (parts), header.go, value.go, envelope.go (raw message -> where its parts are)
   ingest/      handler.go, service.go, catchup.go, store.go
   bunmail/     client.go, inbound.go, sending_keys.go, shorten.go, types.go
-  imapserver/  server.go, listener.go (limits, TLS), certificate.go (reload), session.go, folders.go, fetch.go, content.go (parts of a message), search.go, unavailable.go, logger.go
+  imapserver/  server.go, listener.go (limits, TLS), certificate.go (reload), session.go, folders.go, fetch.go, content.go (parts of a message), flags.go, search.go, unavailable.go, logger.go
   middleware/  throttle.go, context.go
   logx/        redact.go, context.go
 migrations/                     SQL migrations (NNNN_name.sql) and migrations.go, which embeds them

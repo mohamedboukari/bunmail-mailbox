@@ -24,6 +24,10 @@ var (
 	// ErrDamaged reports a message whose raw bytes are gone or have another
 	// length than when they were stored. Trying again does not help.
 	ErrDamaged = errors.New("raw message is damaged")
+	// ErrBadFlag reports a flag that IMAP does not allow, and ErrFlagLimit too
+	// many keywords or one that is too long.
+	ErrBadFlag   = errors.New("flag is not allowed")
+	ErrFlagLimit = errors.New("too many or too long keywords")
 )
 
 // Delivery is one message received by BunMail, for one user.
@@ -46,7 +50,7 @@ type Message struct {
 	Size int64
 	// InternalDate is when the message arrived.
 	InternalDate time.Time
-	// Flags holds system flags with their backslash ("\\Seen") and keywords.
+	// Flags holds system flags with their backslash (`\Seen`) and keywords.
 	Flags []string
 	// blobKey is where the blob store has the bytes.
 	blobKey string

@@ -1,0 +1,5 @@
+kind: Added
+body: Mail apps can mark messages as read, answered, flagged, draft or deleted, and give them labels. Opening a message marks it as read, and other devices see the change after their next command.
+time: 2026-12-24T17:05:20.838443+01:00
+custom:
+    Issue: "10"

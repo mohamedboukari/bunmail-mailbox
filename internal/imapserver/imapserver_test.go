@@ -105,13 +105,25 @@ func (f *fakeMessages) set(change func(*fakeMessages)) {
 	change(f)
 }
 
-func (f *fakeMessages) UIDs(_ context.Context, _, _ int64, after uint32) ([]uint32, error) {
+func (f *fakeMessages) UIDs(context.Context, int64, int64) ([]uint32, error) {
 	f.mutex.Lock()
 	defer f.mutex.Unlock()
-	if f.down != nil || after >= 1 {
-		return nil, f.down
+	return []uint32{1}, f.down
+}
+
+// Changes has the arrival of the message as MODSEQ 1.
+func (f *fakeMessages) Changes(_ context.Context, _, _, since int64) (int64, []messages.MessageFlags, error) {
+	f.mutex.Lock()
+	defer f.mutex.Unlock()
+	if f.down != nil || since >= 1 {
+		return since, nil, f.down
 	}
-	return []uint32{1}, nil
+	return 1, []messages.MessageFlags{{UID: 1}}, nil
+}
+
+// ChangeFlags always fails, as with a database that can only be read.
+func (*fakeMessages) ChangeFlags(context.Context, int64, int64, []uint32, messages.FlagChange) (messages.FlagResult, error) {
+	return messages.FlagResult{}, errors.New("database is read-only")
 }
 
 func (f *fakeMessages) Get(context.Context, int64, int64, []uint32) ([]messages.Message, error) {

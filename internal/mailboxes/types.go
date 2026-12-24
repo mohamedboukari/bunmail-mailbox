@@ -26,6 +26,8 @@ type Status struct {
 	UIDValidity uint32
 	// UIDNext is higher than the UID of every message.
 	UIDNext uint32
+	// ModSeq is the highest MODSEQ, which grows with every change.
+	ModSeq int64
 	// Messages counts all of them, Unseen and Deleted those without \Seen and
 	// with \Deleted.
 	Messages, Unseen, Deleted uint32
