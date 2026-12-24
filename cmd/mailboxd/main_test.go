@@ -20,6 +20,7 @@ func TestRun(t *testing.T) {
 		"BUNMAIL_WEBHOOK_SECRET": "test-webhook-secret-not-a-real-one-0000",
 		"BUNMAIL_URL":            "http://127.0.0.1:1",
 		"BUNMAIL_API_KEY":        "test-bunmail-key-not-a-real-one-0000000",
+		"BLOB_DIR":               "/data/blobs",
 	}
 
 	tests := []struct {
@@ -45,7 +46,7 @@ func TestRun(t *testing.T) {
 			}
 			var stdout, stderr bytes.Buffer
 
-			code := run(tt.args, lookup, &stdout, &stderr)
+			code := run(t.Context(), tt.args, lookup, &stdout, &stderr)
 			if code != tt.wantCode {
 				t.Errorf("run() = %d, want %d (stderr: %s)", code, tt.wantCode, stderr.String())
 			}

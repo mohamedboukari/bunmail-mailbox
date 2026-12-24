@@ -1,9 +1,8 @@
 // Command mailboxd serves personal IMAP mailboxes on top of BunMail.
 //
-// For now it loads and validates the configuration, connects to PostgreSQL,
-// applies the pending migrations, logs a startup line and exits; the IMAP
-// server and the ingest webhook are wired in later milestones (see
-// docs/plan.md).
+// For now it takes in mail: it receives BunMail's webhook and stores each
+// message for its recipients. The IMAP server that lets people read it is
+// wired in the next milestone (see docs/plan.md).
 package main
 
 import (
@@ -31,13 +30,18 @@ var version = "dev"
 const dbConnectTimeout = 30 * time.Second
 
 func main() {
-	os.Exit(run(os.Args[1:], os.LookupEnv, os.Stdout, os.Stderr))
+	// SIGINT and SIGTERM cancel the context. That stops the service cleanly,
+	// and also aborts a migration that waits for the lock or still runs.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	code := run(ctx, os.Args[1:], os.LookupEnv, os.Stdout, os.Stderr)
+	stop()
+	os.Exit(code)
 }
 
 // run holds the program so main stays a one-line exit and the logic can be
-// driven with fake arguments and environment. It returns the process exit
-// code.
-func run(args []string, lookup config.LookupFunc, stdout, stderr io.Writer) int {
+// driven with fake arguments and environment. It serves until ctx is cancelled
+// and returns the process exit code.
+func run(ctx context.Context, args []string, lookup config.LookupFunc, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("mailboxd", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	showVersion := flags.Bool("version", false, "print the version and exit")
@@ -62,11 +66,6 @@ func run(args []string, lookup config.LookupFunc, stdout, stderr io.Writer) int 
 		return 1
 	}
 
-	// SIGINT and SIGTERM cancel the context, which also aborts a migration
-	// that is waiting for the lock or still running.
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-
 	connectCtx, cancel := context.WithTimeout(ctx, dbConnectTimeout)
 	pool, err := db.Open(connectCtx, cfg.Database.URL)
 	cancel()
@@ -81,9 +80,10 @@ func run(args []string, lookup config.LookupFunc, stdout, stderr io.Writer) int 
 		return 1
 	}
 
-	logger.InfoContext(ctx, "mailboxd starting",
-		"version", version,
-		"imap_listen_addr", cfg.IMAP.ListenAddr,
-	)
+	if err := serve(ctx, &cfg, pool, logger); err != nil {
+		logger.ErrorContext(ctx, "mailboxd failed", "error", err)
+		return 1
+	}
+	logger.InfoContext(ctx, "mailboxd stopped")
 	return 0
 }

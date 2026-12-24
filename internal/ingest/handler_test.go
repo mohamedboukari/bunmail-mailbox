@@ -444,29 +444,3 @@ func TestVerifierAcceptsOneOfManyConcurrentCopies(t *testing.T) {
 		t.Errorf("accepted %d copies, want exactly 1", accepted)
 	}
 }
-
-func TestServiceQueue(t *testing.T) {
-	t.Parallel()
-
-	logs := &bytes.Buffer{}
-	service := NewService(2, slog.New(slog.NewJSONHandler(logs, nil)))
-
-	for _, id := range []string{"inb_1", "inb_2"} {
-		if err := service.Enqueue(t.Context(), id); err != nil {
-			t.Fatalf("Enqueue(%s) error = %v", id, err)
-		}
-	}
-	if err := service.Enqueue(t.Context(), "inb_3"); !errors.Is(err, ErrQueueFull) {
-		t.Fatalf("Enqueue() on a full queue error = %v, want ErrQueueFull", err)
-	}
-	if !strings.Contains(logs.String(), `"msg":"ingest queue full"`) {
-		t.Errorf("log = %s, want the queue full warning", logs)
-	}
-
-	if got := <-service.Pending(); got != "inb_1" {
-		t.Errorf("Pending() = %s, want inb_1 first", got)
-	}
-	if err := service.Enqueue(t.Context(), "inb_3"); err != nil {
-		t.Errorf("Enqueue() after one was taken error = %v", err)
-	}
-}

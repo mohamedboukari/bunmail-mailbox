@@ -25,6 +25,7 @@ func validEnv() map[string]string {
 		envWebhookSigningKey: testWebhookSecret,
 		envBunMailURL:        "http://bunmail:3000",
 		envBunMailAdminKey:   testBunMailAPIKey,
+		envBlobDir:           "/data/blobs",
 	}
 }
 
@@ -210,6 +211,30 @@ func TestLoad(t *testing.T) {
 			wantKeys: []string{envBunMailAdminKey},
 		},
 		{
+			name:     "missing blob directory",
+			edit:     func(env map[string]string) { delete(env, envBlobDir) },
+			wantErr:  []error{ErrMissing},
+			wantKeys: []string{envBlobDir},
+		},
+		{
+			name:     "relative blob directory",
+			edit:     func(env map[string]string) { env[envBlobDir] = "data/blobs" },
+			wantErr:  []error{ErrInvalid},
+			wantKeys: []string{envBlobDir},
+		},
+		{
+			name:     "catch-all that is not an address",
+			edit:     func(env map[string]string) { env[envIngestCatchAll] = "everyone" },
+			wantErr:  []error{ErrInvalid},
+			wantKeys: []string{envIngestCatchAll},
+		},
+		{
+			name:     "catch-all with a name",
+			edit:     func(env map[string]string) { env[envIngestCatchAll] = "Info <info@example.com>" },
+			wantErr:  []error{ErrInvalid},
+			wantKeys: []string{envIngestCatchAll},
+		},
+		{
 			name: "every problem is reported at once",
 			edit: func(env map[string]string) {
 				env[envIMAPListenAddr] = ":0"
@@ -219,9 +244,10 @@ func TestLoad(t *testing.T) {
 				delete(env, envWebhookSigningKey)
 				delete(env, envBunMailURL)
 				delete(env, envBunMailAdminKey)
+				delete(env, envBlobDir)
 			},
 			wantErr:  []error{ErrInvalid, ErrMissing},
-			wantKeys: []string{envIMAPListenAddr, envIMAPTLSCertFile, envIMAPTLSKeyFile, envDatabaseURL, envWebhookSigningKey, envBunMailURL, envBunMailAdminKey},
+			wantKeys: []string{envIMAPListenAddr, envIMAPTLSCertFile, envIMAPTLSKeyFile, envDatabaseURL, envWebhookSigningKey, envBunMailURL, envBunMailAdminKey, envBlobDir},
 		},
 	}
 
@@ -242,6 +268,9 @@ func TestLoad(t *testing.T) {
 				}
 				if got.Database.URL != env[envDatabaseURL] {
 					t.Errorf("Load().Database.URL does not match %s", envDatabaseURL)
+				}
+				if got.Storage.BlobDir != "/data/blobs" {
+					t.Errorf("Load().Storage.BlobDir = %q", got.Storage.BlobDir)
 				}
 				if want := (BunMail{URL: "http://bunmail:3000", APIKey: testBunMailAPIKey}); got.BunMail != want {
 					t.Error("Load().BunMail does not match the environment")
@@ -283,12 +312,13 @@ func TestLoadIngest(t *testing.T) {
 			want: Ingest{WebhookListenAddr: ":8080", WebhookSecret: testWebhookSecret, WebhookTolerance: 5 * time.Minute},
 		},
 		{
-			name: "custom address and tolerance",
+			name: "custom address, tolerance and catch-all",
 			edit: func(env map[string]string) {
 				env[envWebhookListenAddr] = "127.0.0.1:9000"
 				env[envWebhookToleranceSeconds] = " 60 "
+				env[envIngestCatchAll] = " Info@Example.com "
 			},
-			want: Ingest{WebhookListenAddr: "127.0.0.1:9000", WebhookSecret: testWebhookSecret, WebhookTolerance: time.Minute},
+			want: Ingest{WebhookListenAddr: "127.0.0.1:9000", WebhookSecret: testWebhookSecret, WebhookTolerance: time.Minute, CatchAllAddress: "info@example.com"},
 		},
 	}
 

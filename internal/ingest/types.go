@@ -1,7 +1,5 @@
-// Package ingest receives BunMail's email.received webhook and, from the
-// ingest milestone on, fetches each new message and stores it per envelope
-// recipient. For now it holds the receiver: the HTTP handler, the signature
-// check and the queue the handler hands verified events to.
+// Package ingest receives BunMail's email.received webhook, fetches each new
+// message and stores it for every envelope recipient that has a mailbox.
 package ingest
 
 import "errors"

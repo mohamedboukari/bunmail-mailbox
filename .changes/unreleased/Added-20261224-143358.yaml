@@ -1,0 +1,5 @@
+kind: Added
+body: 'Incoming mail is stored: `mailboxd` receives the BunMail webhook and puts each message in the INBOX of its envelope recipients, byte for byte and once. New settings: `BLOB_DIR` (required) and `INGEST_CATCHALL_ADDRESS`.'
+time: 2026-12-24T14:33:58.282971+01:00
+custom:
+    Issue: "6"

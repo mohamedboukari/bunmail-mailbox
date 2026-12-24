@@ -3,6 +3,8 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net/mail"
+	"strings"
 	"time"
 )
 
@@ -11,6 +13,7 @@ const (
 	envWebhookListenAddr       = "WEBHOOK_LISTEN_ADDR"
 	envWebhookSigningKey       = "BUNMAIL_WEBHOOK_SECRET"
 	envWebhookToleranceSeconds = "WEBHOOK_TOLERANCE_SECONDS"
+	envIngestCatchAll          = "INGEST_CATCHALL_ADDRESS"
 )
 
 // Defaults and bounds of the ingest section.
@@ -27,7 +30,8 @@ const (
 	maxWebhookToleranceSeconds     = 900
 )
 
-// Ingest holds the settings of the BunMail webhook receiver.
+// Ingest holds the settings of the BunMail webhook receiver and of what
+// happens to the mail it announces.
 type Ingest struct {
 	// WebhookListenAddr is the host:port the webhook receiver binds to.
 	WebhookListenAddr string
@@ -37,6 +41,9 @@ type Ingest struct {
 	// WebhookTolerance is how far a delivery's timestamp may be from the
 	// local clock, in either direction.
 	WebhookTolerance time.Duration
+	// CatchAllAddress is the user, in lowercase, who gets mail for addresses
+	// without a mailbox. Empty means such mail is ignored.
+	CatchAllAddress string
 }
 
 // loadIngest reads the ingest section and reports every problem at once.
@@ -63,6 +70,14 @@ func loadIngest(lookup LookupFunc) (Ingest, error) {
 		}
 	}
 
+	catchAll := strings.ToLower(optionalEnv(lookup, envIngestCatchAll, ""))
+	if catchAll != "" {
+		// ParseAddress also reads "Name <address>", which is refused here.
+		if parsed, err := mail.ParseAddress(catchAll); err != nil || parsed.Address != catchAll {
+			errs = append(errs, fmt.Errorf("%s: not an email address: %w", envIngestCatchAll, ErrInvalid))
+		}
+	}
+
 	if len(errs) > 0 {
 		return Ingest{}, errors.Join(errs...)
 	}
@@ -70,5 +85,6 @@ func loadIngest(lookup LookupFunc) (Ingest, error) {
 		WebhookListenAddr: addr,
 		WebhookSecret:     secret,
 		WebhookTolerance:  time.Duration(tolerance) * time.Second,
+		CatchAllAddress:   catchAll,
 	}, nil
 }
