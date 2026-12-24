@@ -16,7 +16,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// Errors returned by Migrate. All of them mean the service must not start.
+// Errors returned by Migrate and CheckSchema. All of them mean the program must
+// not go on.
 var (
 	// ErrMigrationName reports a .sql file whose name is not NNNN_name.sql.
 	ErrMigrationName = errors.New("migration file name must look like 0001_name.sql")
@@ -29,6 +30,8 @@ var (
 	// already applied. Applying it late could run it against a schema it was
 	// not written for.
 	ErrOutOfOrder = errors.New("pending migration is older than one already applied")
+	// ErrSchemaBehind reports a database that still needs a migration.
+	ErrSchemaBehind = errors.New("database is not up to date: start the service of this version first")
 )
 
 // migrationLockKey is the PostgreSQL advisory lock every instance takes before
@@ -105,6 +108,35 @@ func Migrate(ctx context.Context, pool *pgxpool.Pool, files fs.FS, logger *slog.
 	return nil
 }
 
+// CheckSchema reports whether the database has exactly the migrations in files,
+// and changes nothing. It is for commands that run next to the service, which
+// is what migrates.
+func CheckSchema(ctx context.Context, pool *pgxpool.Pool, files fs.FS) error {
+	migrations, err := loadMigrations(files)
+	if err != nil {
+		return fmt.Errorf("check schema: %w", err)
+	}
+	var exists bool
+	if err := pool.QueryRow(ctx, "SELECT to_regclass('schema_migrations') IS NOT NULL").Scan(&exists); err != nil {
+		return fmt.Errorf("check schema: %w", err)
+	}
+	if !exists {
+		return fmt.Errorf("check schema: %w", ErrSchemaBehind)
+	}
+	applied, err := readVersions(ctx, pool)
+	if err != nil {
+		return fmt.Errorf("check schema: %w", err)
+	}
+	pending, err := pendingMigrations(migrations, applied)
+	if err != nil {
+		return fmt.Errorf("check schema: %w", err)
+	}
+	if len(pending) > 0 {
+		return fmt.Errorf("check schema: %w", ErrSchemaBehind)
+	}
+	return nil
+}
+
 // loadMigrations lists the .sql files at the root of files, sorted by
 // version. Other files are ignored; a .sql file with a bad name is an error,
 // so a typo cannot silently skip a migration.
@@ -153,7 +185,16 @@ func appliedVersions(ctx context.Context, conn *pgxpool.Conn) (map[int64]bool, e
 	if _, err := conn.Exec(ctx, createTable); err != nil {
 		return nil, fmt.Errorf("create schema_migrations: %w", err)
 	}
+	return readVersions(ctx, conn)
+}
 
+// querier is a pool or one of its connections.
+type querier interface {
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+}
+
+// readVersions returns the versions the bookkeeping table holds.
+func readVersions(ctx context.Context, conn querier) (map[int64]bool, error) {
 	rows, err := conn.Query(ctx, "SELECT version FROM schema_migrations")
 	if err != nil {
 		return nil, fmt.Errorf("read schema_migrations: %w", err)

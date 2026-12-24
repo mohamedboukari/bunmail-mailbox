@@ -1,0 +1,5 @@
+kind: Added
+body: 'Commands to manage accounts: `mailboxd user add|list|disable|enable|delete` and `mailboxd app-password add|list|revoke`. They only need `DATABASE_URL`, for example with `docker exec` in the service''s container.'
+time: 2026-12-24T15:09:29.978952+01:00
+custom:
+    Issue: "7"

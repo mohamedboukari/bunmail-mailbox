@@ -2,7 +2,7 @@
 
 How bunmail-mailbox is built and how it fits next to BunMail. The full design rationale, IMAP feature phases and milestones are in [docs/plan.md](docs/plan.md); this file describes the structure the code follows.
 
-> **Status:** `cmd/mailboxd` receives mail: it takes BunMail's webhook, looks for mail the webhook missed, and stores each message for its recipients. Accounts and app passwords exist in `internal/users`, without a command to manage them yet. The spam check, the IMAP server and `internal/middleware` are planned and land with their milestones.
+> **Status:** `cmd/mailboxd` receives mail: it takes BunMail's webhook, looks for mail the webhook missed, and stores each message for its recipients. Accounts and app passwords are managed with the `mailboxd user` and `mailboxd app-password` commands. The spam check, the IMAP server and `internal/middleware` are planned and land with their milestones.
 
 ## Components
 
@@ -97,6 +97,7 @@ Mail apps connect to port 993 (implicit TLS), log in with the address and an app
 
 `internal/users` creates accounts and checks logins. There is no open signup, and no main account password: mail apps only use app passwords, so nothing would check one before there is a web page.
 
+- **The operator manages accounts** with commands of the same binary (`cmd/mailboxd/admin.go`): `mailboxd user add|list|disable|enable|delete` and `mailboxd app-password add|list|revoke`. They only read `DATABASE_URL`, and refuse to work on a database that does not have exactly their migrations: only the service migrates. Results go to the terminal, never to the log.
 - **Creating a user** also creates `INBOX`, `Sent`, `Drafts`, `Trash`, `Junk` and `Archive` (`internal/mailboxes`) in the same transaction, so a user without an `INBOX` never exists.
 - **An app password** has 20 characters in groups of 4 and is made by the service, one per device. It is shown once. Capitals, missing dashes and the letters o, i and l for 0 and 1 are accepted when it is typed.
 - **The first group is a label, not a secret.** It is stored as it is and finds the one row to check, so a login costs one hash however many devices a user has. The other 16 characters are 80 random bits, stored as an argon2id hash (19 MiB, 2 passes, 1 thread) that carries its own costs, so they can be raised later.
@@ -111,7 +112,7 @@ Mail apps send through BunMail's SMTP submission (465 or 587), authenticated wit
 ## Layout
 
 ```
-cmd/mailboxd/                   main.go (start, stop), serve.go (wiring)
+cmd/mailboxd/                   main.go (start, stop), serve.go (wiring), admin.go (account commands)
 internal/
   config/      config.go, env.go, imap.go, bunmail.go, database.go
   db/          db.go (pool), migrate.go

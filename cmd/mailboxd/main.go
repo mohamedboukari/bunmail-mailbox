@@ -1,12 +1,15 @@
 // Command mailboxd serves personal IMAP mailboxes on top of BunMail.
 //
-// For now it takes in mail: it receives BunMail's webhook and stores each
-// message for its recipients. The IMAP server that lets people read it is
+// Without a command it runs the service. For now that takes in mail: it
+// receives BunMail's webhook and stores each message for its recipients. The IMAP server that lets people read it is
 // wired in the next milestone (see docs/plan.md).
+//
+// The commands "user" and "app-password" manage the accounts.
 package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -39,14 +42,18 @@ func main() {
 }
 
 // run holds the program so main stays a one-line exit and the logic can be
-// driven with fake arguments and environment. It serves until ctx is cancelled
-// and returns the process exit code.
+// driven with fake arguments and environment. It returns the process exit code:
+// at once for a command, and otherwise after serving until ctx is cancelled.
 func run(ctx context.Context, args []string, lookup config.LookupFunc, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("mailboxd", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	showVersion := flags.Bool("version", false, "print the version and exit")
+	flags.Usage = func() { usage(stderr) }
 	if err := flags.Parse(args); err != nil {
-		return 2
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return usageExit
 	}
 
 	if *showVersion {
@@ -55,6 +62,10 @@ func run(ctx context.Context, args []string, lookup config.LookupFunc, stdout, s
 			return 1
 		}
 		return 0
+	}
+
+	if flags.NArg() > 0 {
+		return admin(ctx, flags.Args(), lookup, stdout, stderr)
 	}
 
 	logger := slog.New(slog.NewJSONHandler(stdout, nil))

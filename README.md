@@ -14,6 +14,17 @@ mail apps ── SMTP (465) ─────────────────�
 - **BunMail** stays the only mail server facing the internet: it receives (port 25), authenticates and sends.
 - **bunmail-mailbox** keeps a private mailbox per person and serves it over IMAP, so any mail app can read, organise and sync it.
 
+## Managing accounts
+
+There is no signup: whoever runs the service creates the accounts. The commands need `DATABASE_URL` and a service that has started once, so the easiest place to run them is its container:
+
+```bash
+docker exec <container> mailboxd user add alice@example.com
+docker exec <container> mailboxd app-password add alice@example.com phone
+```
+
+The second command prints a password for that device, once. Create one per device, so a lost phone can be cut off without touching the others. `mailboxd -h` lists every command.
+
 ## Planned features
 
 - A private mailbox per address, with Inbox, Sent, Drafts, Trash, Junk and custom folders
