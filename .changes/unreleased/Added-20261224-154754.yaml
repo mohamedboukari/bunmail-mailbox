@@ -1,0 +1,5 @@
+kind: Added
+body: 'IMAP server on port 993, encrypted from the first byte: mail apps can connect and log in with an app password. A renewed certificate is picked up without a restart, and revoking an app password or disabling a user ends open sessions within a minute. Folders and messages follow. Keep the port closed to the internet until the lockout after failed logins is there.'
+time: 2026-12-24T15:47:54.74948+01:00
+custom:
+    Issue: "8"

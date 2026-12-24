@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -14,6 +13,7 @@ import (
 
 	"github.com/mohamedboukari/bunmail-mailbox/internal/bunmail"
 	"github.com/mohamedboukari/bunmail-mailbox/internal/config"
+	"github.com/mohamedboukari/bunmail-mailbox/internal/imapserver"
 	"github.com/mohamedboukari/bunmail-mailbox/internal/ingest"
 	"github.com/mohamedboukari/bunmail-mailbox/internal/mailboxes"
 	"github.com/mohamedboukari/bunmail-mailbox/internal/messages"
@@ -44,8 +44,8 @@ const (
 	shutdownTimeout = 5 * time.Second
 )
 
-// serve wires the packages, then receives and stores mail until ctx is
-// cancelled. It returns nil on a clean stop.
+// serve wires the packages, then receives and stores mail and answers mail apps
+// until ctx is cancelled. It returns nil on a clean stop.
 func serve(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, logger *slog.Logger) error {
 	blobs, err := messages.NewDiskBlobs(cfg.Storage.BlobDir)
 	if err != nil {
@@ -55,9 +55,14 @@ func serve(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, logger *
 	if err != nil {
 		return err
 	}
+	userService := users.NewService(users.NewStore(pool), mailboxes.NewService(mailboxes.NewStore()))
+	imapServer, err := imapserver.NewServer(cfg.IMAP.TLSCertFile, cfg.IMAP.TLSKeyFile, userService, logger)
+	if err != nil {
+		return err
+	}
 	ingestService := ingest.NewService(
 		bunMail,
-		users.NewService(users.NewStore(pool), mailboxes.NewService(mailboxes.NewStore())),
+		userService,
 		messages.NewService(messages.NewStore(pool), blobs),
 		ingest.Options{
 			QueueSize:  ingestQueueSize,
@@ -81,20 +86,27 @@ func serve(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, logger *
 		ErrorLog:       slog.NewLogLogger(logger.Handler(), slog.LevelWarn),
 	}
 
-	// Listening here, and not in the goroutine below, makes a port that is
+	// Listening here, and not in the goroutines below, makes a port that is
 	// taken stop the start.
 	var listen net.ListenConfig
 	listener, err := listen.Listen(ctx, "tcp", cfg.Ingest.WebhookListenAddr)
 	if err != nil {
 		return fmt.Errorf("listen for webhooks: %w", err)
 	}
+	imapListener, err := listen.Listen(ctx, "tcp", cfg.IMAP.ListenAddr)
+	if err != nil {
+		_ = listener.Close() // Nothing has connected yet.
+		return fmt.Errorf("listen for IMAP: %w", err)
+	}
 
-	// Stops the workers when the listener fails, as well as on shutdown.
+	// Stops the workers when a listener fails, as well as on shutdown.
 	workCtx, stopWork := context.WithCancel(ctx)
 	defer stopWork()
 	var work sync.WaitGroup
 	work.Go(func() { ingestService.Run(workCtx) })
 	work.Go(func() { catchUp.Run(workCtx) })
+	imapServed := make(chan error, 1)
+	work.Go(func() { imapServed <- imapServer.Serve(workCtx, imapListener) })
 	served := make(chan error, 1)
 	go func() { served <- server.Serve(listener) }()
 
@@ -102,6 +114,7 @@ func serve(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, logger *
 		"version", version,
 		"webhook_addr", listener.Addr().String(),
 		"webhook_path", webhookPath,
+		"imap_addr", imapListener.Addr().String(),
 		"catch_all", cfg.Ingest.CatchAllAddress != "",
 	)
 
@@ -109,16 +122,22 @@ func serve(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, logger *
 	select {
 	case err := <-served:
 		failure = fmt.Errorf("serve webhooks: %w", err)
-	case <-ctx.Done():
-		logger.InfoContext(ctx, "mailboxd stopping")
-		// ctx is already cancelled, and the requests under way get to finish.
-		shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), shutdownTimeout)
-		defer cancel()
-		if err := server.Shutdown(shutdownCtx); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			failure = fmt.Errorf("stop the webhook listener: %w", err)
+	case <-workCtx.Done():
+		// Only ctx has cancelled it so far.
+	case err := <-imapServed:
+		// A stop may be seen here first, and is no failure.
+		if err != nil {
+			failure = fmt.Errorf("serve IMAP: %w", err)
 		}
 	}
+	logger.InfoContext(ctx, "mailboxd stopping")
 	stopWork()
+	// ctx may be cancelled already, and the requests under way get to finish.
+	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), shutdownTimeout)
+	defer cancel()
+	if err := server.Shutdown(shutdownCtx); err != nil && failure == nil {
+		failure = fmt.Errorf("stop the webhook listener: %w", err)
+	}
 	work.Wait()
 	return failure
 }

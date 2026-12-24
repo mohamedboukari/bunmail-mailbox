@@ -337,6 +337,53 @@ func TestAuthenticate(t *testing.T) {
 
 // A database that is down is not a wrong password: a mail app that is told so
 // asks the user for a new one.
+func TestLoginActive(t *testing.T) {
+	t.Parallel()
+
+	service, _ := newTestService(t)
+	logIn := func(address, password string) Login {
+		t.Helper()
+		login, err := service.Authenticate(t.Context(), address, password)
+		if err != nil {
+			t.Fatalf("Authenticate(%s) error = %v", address, err)
+		}
+		return login
+	}
+	phone := logIn(alice, addUser(t, service, alice))
+	laptop := logIn(alice, addPassword(t, service, alice, "laptop"))
+	other := logIn(bob, addUser(t, service, bob))
+	want := func(step string, want map[Login]bool) {
+		t.Helper()
+		for login, active := range want {
+			if got, err := service.LoginActive(t.Context(), login); err != nil || got != active {
+				t.Errorf("%s: LoginActive(%+v) = %v, %v, want %v", step, login, got, err, active)
+			}
+		}
+	}
+
+	want("start", map[Login]bool{
+		phone: true, laptop: true, other: true,
+		{}: false,
+		{UserID: phone.UserID, AppPasswordID: other.AppPasswordID}: false,
+	})
+	if err := service.RevokeAppPassword(t.Context(), alice, "phone"); err != nil {
+		t.Fatalf("RevokeAppPassword() error = %v", err)
+	}
+	want("revoked", map[Login]bool{phone: false, laptop: true, other: true})
+	if err := service.Disable(t.Context(), alice); err != nil {
+		t.Fatalf("Disable() error = %v", err)
+	}
+	want("disabled", map[Login]bool{phone: false, laptop: false, other: true})
+	if err := service.Enable(t.Context(), alice); err != nil {
+		t.Fatalf("Enable() error = %v", err)
+	}
+	want("enabled", map[Login]bool{phone: false, laptop: true, other: true})
+	if err := service.Delete(t.Context(), alice); err != nil {
+		t.Fatalf("Delete() error = %v", err)
+	}
+	want("deleted", map[Login]bool{phone: false, laptop: false, other: true})
+}
+
 func TestAuthenticateWithoutADatabase(t *testing.T) {
 	t.Parallel()
 

@@ -67,7 +67,7 @@ Domains that keep another provider for some addresses (split delivery) also work
 
 Recommendation: **Go + go-imap v2.**
 
-go-imap v2 is still in beta (`v2.0.0-beta.9` when this was written). We pin the exact version, review every bump by hand, and the spike judges its server side specifically before we build on it.
+go-imap v2 is still in beta (`v2.0.0-beta.10`). We pin the exact version, review every bump by hand, and the spike judges its server side specifically before we build on it.
 
 ## 5. Data model (Postgres)
 
@@ -121,7 +121,7 @@ Every phase is tested against Apple Mail (macOS, iOS), Outlook (Windows, macOS, 
 ## 9. Deployment
 
 - Runs as a Docker container next to BunMail, with its own Postgres database (or a separate schema), a volume for the blob store, and an rspamd container for the spam check.
-- Publish and open port **993**.
+- Publish and open port **993**, once the lockout after failed logins is in place.
 - In BunMail: create an admin key for the mailbox app, and a webhook on `email.received` pointing to the mailbox app's internal URL. BunMail refuses webhook URLs on private addresses by default, so the mailbox app's host has to be listed in its `WEBHOOK_TRUSTED_INTERNAL_HOSTS`; the port stays unpublished.
 - Users add the account in their mail app:
 

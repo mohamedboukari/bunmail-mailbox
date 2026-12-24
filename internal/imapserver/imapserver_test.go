@@ -1,0 +1,219 @@
+package imapserver
+
+import (
+	"bytes"
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/pem"
+	"errors"
+	"log/slog"
+	"math/big"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/emersion/go-imap/v2/imapclient"
+
+	"github.com/mohamedboukari/bunmail-mailbox/internal/users"
+)
+
+const (
+	testAddress  = "alice@example.com"
+	testPassword = "test-password-not-a-real-one"
+)
+
+var testLogin = users.Login{UserID: 7, AppPasswordID: 9}
+
+// fakeAccounts knows one user.
+type fakeAccounts struct {
+	mutex sync.Mutex
+	// down is returned by every call when it is set.
+	down    error
+	revoked bool
+	checks  int
+}
+
+func (f *fakeAccounts) set(change func(*fakeAccounts)) {
+	f.mutex.Lock()
+	defer f.mutex.Unlock()
+	change(f)
+}
+
+func (f *fakeAccounts) Authenticate(ctx context.Context, address, password string) (users.Login, error) {
+	f.mutex.Lock()
+	defer f.mutex.Unlock()
+	if _, limited := ctx.Deadline(); !limited {
+		return users.Login{}, errors.New("no time limit")
+	}
+	if f.down != nil {
+		return users.Login{}, f.down
+	}
+	if address != testAddress || password != testPassword {
+		return users.Login{}, users.ErrBadLogin
+	}
+	return testLogin, nil
+}
+
+func (f *fakeAccounts) LoginActive(_ context.Context, login users.Login) (bool, error) {
+	f.mutex.Lock()
+	defer f.mutex.Unlock()
+	f.checks++
+	return !f.revoked && login == testLogin, f.down
+}
+
+// syncBuffer is a log the test reads while the server writes it.
+type syncBuffer struct {
+	mutex  sync.Mutex
+	buffer bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mutex.Lock()
+	defer b.mutex.Unlock()
+	return b.buffer.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mutex.Lock()
+	defer b.mutex.Unlock()
+	return b.buffer.String()
+}
+
+// writeCertificate stores a new certificate with this serial number.
+func writeCertificate(t *testing.T, certFile, keyFile string, serial int64) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate key: %v", err)
+	}
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(serial),
+		// Wide enough for the clock of synctest, which starts in 2000.
+		NotBefore:   time.Date(1999, 1, 1, 0, 0, 0, 0, time.UTC),
+		NotAfter:    time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC),
+		IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)},
+	}
+	cert, err := x509.CreateCertificate(rand.Reader, template, template, key.Public(), key)
+	if err != nil {
+		t.Fatalf("create certificate: %v", err)
+	}
+	private, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatalf("encode key: %v", err)
+	}
+	for file, block := range map[string]*pem.Block{
+		certFile: {Type: "CERTIFICATE", Bytes: cert},
+		keyFile:  {Type: "PRIVATE KEY", Bytes: private},
+	} {
+		if err := os.WriteFile(file, pem.EncodeToMemory(block), 0o600); err != nil {
+			t.Fatalf("write %s: %v", file, err)
+		}
+	}
+}
+
+// testServer is a running Server.
+type testServer struct {
+	accounts *fakeAccounts
+	logs     *syncBuffer
+	stop     context.CancelFunc
+	// served receives what Serve returned.
+	served chan error
+}
+
+// start serves on listener with room for a number of connections.
+func start(t *testing.T, listener net.Listener, connections int) *testServer {
+	t.Helper()
+	dir := t.TempDir()
+	certFile, keyFile := filepath.Join(dir, "cert.pem"), filepath.Join(dir, "key.pem")
+	writeCertificate(t, certFile, keyFile, 1)
+	running := &testServer{accounts: &fakeAccounts{}, logs: &syncBuffer{}, served: make(chan error, 1)}
+	logger := slog.New(slog.NewJSONHandler(running.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	server, err := NewServer(certFile, keyFile, running.accounts, logger)
+	if err != nil {
+		t.Fatalf("NewServer() error = %v", err)
+	}
+	server.slots = make(chan struct{}, connections)
+	ctx, stop := context.WithCancel(t.Context())
+	running.stop = stop
+	t.Cleanup(stop)
+	go func() { running.served <- server.Serve(ctx, listener) }()
+	return running
+}
+
+// startTCP serves on localhost and returns the address.
+func startTCP(t *testing.T, connections int) (running *testServer, address string) {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	return start(t, listener, connections), listener.Addr().String()
+}
+
+// stopped waits for Serve to return and fails when it was no clean stop.
+func (s *testServer) stopped(t *testing.T) {
+	t.Helper()
+	s.stop()
+	select {
+	case err := <-s.served:
+		if err != nil {
+			t.Errorf("Serve() error = %v", err)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("Serve() did not return")
+	}
+}
+
+// noProblems fails when something was logged as a warning or an error.
+func (s *testServer) noProblems(t *testing.T) {
+	t.Helper()
+	for line := range strings.Lines(s.logs.String()) {
+		if strings.Contains(line, `"level":"WARN"`) || strings.Contains(line, `"level":"ERROR"`) {
+			t.Errorf("unexpected log line: %s", line)
+		}
+	}
+}
+
+// The certificates of the tests are not signed by anybody.
+var testTLS = &tls.Config{InsecureSkipVerify: true}
+
+// dial connects a client.
+func dial(t *testing.T, address string) *imapclient.Client {
+	t.Helper()
+	client, err := imapclient.DialTLS(address, &imapclient.Options{TLSConfig: testTLS})
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(func() { client.Close() })
+	return client
+}
+
+// login connects a client and logs it in.
+func login(t *testing.T, address string) *imapclient.Client {
+	t.Helper()
+	client := dial(t, address)
+	if err := client.Login(testAddress, testPassword).Wait(); err != nil {
+		t.Fatalf("log in: %v", err)
+	}
+	return client
+}
+
+// eventually waits for condition, for at most ten seconds.
+func eventually(t *testing.T, what string, condition func() bool) {
+	t.Helper()
+	for range 1000 {
+		if condition() {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s", what)
+}
