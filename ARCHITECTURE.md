@@ -111,6 +111,8 @@ Mail apps connect to port 993 (implicit TLS), log in with the address and an app
 - **Large changes go in steps** of 1,000 messages, so new mail does not wait for all of them. When one step fails, the ones before it stay.
 - **Removing messages is final.** `EXPUNGE`, `UID EXPUNGE` and `CLOSE` remove what a client marked with `\Deleted`. The flag is checked again under the row lock, so a message that another device has just unmarked stays. The file stays until the sweep (#40), because other users can have the same message. Each step that removes something is logged with the user, the folder and how many.
 - **How a session learns that a message is gone:** nothing keeps a record of removed messages. When the folder has fewer messages than the session knows, it reads the list of UIDs again and reports what is missing. It does so only after commands where IMAP allows it, so never after `FETCH`, `STORE` or `SEARCH`: a client may have sent its next command already, with the old numbers. Until then a removed message keeps its number and is left out of the answers.
+- **Storing messages:** `APPEND` keeps a sent message or a draft exactly as the client sends it, with its date and flags, and returns its UID (`APPENDUID`). The limit is 36 MiB, which is more than BunMail sends at its highest setting. The bytes go to disk while they arrive, never as a whole in memory, and the client has 1 minute for each piece. When the connection ends in the middle, nothing is kept.
+- **A label that cannot be stored does not cost the message:** with `APPEND`, unlike `STORE`, it is left out and the rest is kept. A folder that does not exist is refused with `TRYCREATE`; creating folders is #17.
 - **`SEARCH`** works by number, flag, arrival date and size. A search in the text or the headers is refused until #17.
 - **On a stop** every client gets a `BYE` and has 3 seconds to take it.
 - **`go-imap` is a beta**, pinned to an exact version. Only `internal/imapserver` uses it. What the library does not do is done there: the limits before the login, waiting for sessions at a stop, and a context for each command.
@@ -144,7 +146,7 @@ internal/
   rfc822/      parse.go (parts), header.go, value.go, envelope.go (raw message -> where its parts are)
   ingest/      handler.go, service.go, catchup.go, store.go
   bunmail/     client.go, inbound.go, sending_keys.go, shorten.go, types.go
-  imapserver/  server.go, listener.go (limits, TLS), certificate.go (reload), session.go, folders.go, fetch.go, content.go (parts of a message), flags.go, expunge.go, search.go, unavailable.go, logger.go
+  imapserver/  server.go, listener.go (limits, TLS), certificate.go (reload), session.go, folders.go, fetch.go, content.go (parts of a message), flags.go, expunge.go, append.go, search.go, unavailable.go, logger.go
   middleware/  throttle.go, context.go
   logx/        redact.go, context.go
 migrations/                     SQL migrations (NNNN_name.sql) and migrations.go, which embeds them

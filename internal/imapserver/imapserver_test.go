@@ -10,6 +10,7 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
+	"io"
 	"log/slog"
 	"math/big"
 	"net"
@@ -100,6 +101,10 @@ type fakeMessages struct {
 	// flagged is set after the message got other flags, gone after it was
 	// removed, and listDown while the lists of messages cannot be read.
 	flagged, gone, listDown bool
+	// diskFull makes an upload fail, and appended has the size of each one that
+	// did not.
+	diskFull bool
+	appended []int64
 }
 
 func (f *fakeMessages) set(change func(*fakeMessages)) {
@@ -150,6 +155,28 @@ func (*fakeMessages) Expunge(context.Context, int64, int64, []uint32) ([]uint32,
 // ChangeFlags always fails, as with a database that can only be read.
 func (*fakeMessages) ChangeFlags(context.Context, int64, int64, []uint32, messages.FlagChange) (messages.FlagResult, error) {
 	return messages.FlagResult{}, errors.New("database is read-only")
+}
+
+// Save reads the message in pieces, or fails like a full disk.
+func (f *fakeMessages) Save(_ context.Context, raw io.Reader) (messages.Blob, error) {
+	f.mutex.Lock()
+	full := f.diskFull
+	f.mutex.Unlock()
+	if full {
+		return messages.Blob{}, errors.New("no space left on device")
+	}
+	size, err := io.Copy(io.Discard, raw)
+	return messages.Blob{Size: size}, err
+}
+
+func (f *fakeMessages) Append(_ context.Context, _, _ int64, upload *messages.Upload) (uint32, error) {
+	f.mutex.Lock()
+	defer f.mutex.Unlock()
+	if f.down != nil {
+		return 0, f.down
+	}
+	f.appended = append(f.appended, upload.Blob.Size)
+	return 2, nil
 }
 
 func (f *fakeMessages) Get(context.Context, int64, int64, []uint32) ([]messages.Message, error) {

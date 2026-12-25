@@ -1,0 +1,5 @@
+kind: Added
+body: Mail apps can store messages of up to 36 MiB, so sent mail is kept in Sent and drafts in Drafts, exactly as they were written.
+time: 2026-12-25T14:05:20.360781+01:00
+custom:
+    Issue: "11"
