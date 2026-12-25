@@ -171,14 +171,18 @@ func (s *Store) get(ctx context.Context, userID, mailboxID int64, uids []uint32)
 	return found, nil
 }
 
+// lockMailbox and advanceModSeq frame every change to the messages of a folder.
+// The row lock lasts until the commit, as in AddToInbox. So changes become
+// visible in the order of their MODSEQ: a session that has seen 8 never misses
+// a 7 that commits later.
+const (
+	lockMailbox   = "SELECT highest_modseq FROM mailboxes WHERE user_id = $1 AND id = $2 FOR NO KEY UPDATE"
+	advanceModSeq = "UPDATE mailboxes SET highest_modseq = $3 WHERE user_id = $1 AND id = $2"
+)
+
 // changeFlags changes the flags of messages in one transaction.
-//
-// The row lock on the mailbox lasts until the commit, as in AddToInbox. So
-// changes become visible in the order of their MODSEQ: a session that has seen
-// 8 never misses a 7 that commits later.
 func (s *Store) changeFlags(ctx context.Context, userID, mailboxID int64, uids []uint32, change FlagChange) (result FlagResult, err error) {
 	const (
-		lock    = "SELECT highest_modseq FROM mailboxes WHERE user_id = $1 AND id = $2 FOR NO KEY UPDATE"
 		current = `
 			SELECT uid, flags FROM messages
 			WHERE user_id = $1 AND mailbox_id = $2 AND uid = ANY ($3::bigint[]) ORDER BY uid`
@@ -188,10 +192,9 @@ func (s *Store) changeFlags(ctx context.Context, userID, mailboxID int64, uids [
 			UPDATE messages m SET flags = string_to_array(changed.flags, ' '), modseq = $3
 			FROM unnest($4::bigint[], $5::text[]) AS changed (uid, flags)
 			WHERE m.user_id = $1 AND m.mailbox_id = $2 AND m.uid = changed.uid`
-		advance = "UPDATE mailboxes SET highest_modseq = $3 WHERE user_id = $1 AND id = $2"
 	)
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		if err := tx.QueryRow(ctx, lock, userID, mailboxID).Scan(&result.Before); err != nil {
+		if err := tx.QueryRow(ctx, lockMailbox, userID, mailboxID).Scan(&result.Before); err != nil {
 			return fmt.Errorf("lock mailbox: %w", err)
 		}
 		result.After = result.Before
@@ -224,7 +227,7 @@ func (s *Store) changeFlags(ctx context.Context, userID, mailboxID int64, uids [
 		if _, err := tx.Exec(ctx, update, userID, mailboxID, result.After, changedUIDs, changedFlags); err != nil {
 			return fmt.Errorf("write flags: %w", err)
 		}
-		if _, err := tx.Exec(ctx, advance, userID, mailboxID, result.After); err != nil {
+		if _, err := tx.Exec(ctx, advanceModSeq, userID, mailboxID, result.After); err != nil {
 			return fmt.Errorf("advance modseq: %w", err)
 		}
 		return nil
@@ -235,31 +238,84 @@ func (s *Store) changeFlags(ctx context.Context, userID, mailboxID int64, uids [
 	return result, nil
 }
 
-// changes returns the messages with a higher MODSEQ than since, and the highest
-// one of the folder. Both come from one statement, so they are from the same
-// moment. Most of the time nothing changed, and only the mailbox is read.
-func (s *Store) changes(ctx context.Context, userID, mailboxID, since int64) (modseq int64, changed []MessageFlags, err error) {
+// changes returns what is newer than the MODSEQ since. It is one statement, so
+// that all of it is from the same moment. Most of the time nothing changed, and
+// only the mailbox is read.
+func (s *Store) changes(ctx context.Context, userID, mailboxID, since int64) (Changes, error) {
 	const query = `
-		SELECT b.highest_modseq, m.uid, m.flags
+		SELECT b.highest_modseq, (SELECT count(*) FROM messages WHERE user_id = $1 AND mailbox_id = $2), m.uid, m.flags
 		FROM mailboxes b LEFT JOIN messages m ON m.mailbox_id = b.id AND m.user_id = b.user_id AND m.modseq > $3
 		WHERE b.user_id = $1 AND b.id = $2 AND b.highest_modseq > $3
 		ORDER BY m.uid`
 	rows, err := s.pool.Query(ctx, query, userID, mailboxID, since)
 	if err != nil {
-		return 0, nil, fmt.Errorf("list changes: %w", err)
+		return Changes{}, fmt.Errorf("list changes: %w", err)
 	}
-	modseq = since
+	result := Changes{ModSeq: since}
 	var uid *uint32
 	var flags []string
-	_, err = pgx.ForEachRow(rows, []any{&modseq, &uid, &flags}, func() error {
+	_, err = pgx.ForEachRow(rows, []any{&result.ModSeq, &result.Count, &uid, &flags}, func() error {
 		// There is no message when the changed ones are gone since.
 		if uid != nil {
-			changed = append(changed, MessageFlags{UID: *uid, Flags: flags})
+			result.Messages = append(result.Messages, MessageFlags{UID: *uid, Flags: flags})
 		}
 		return nil
 	})
 	if err != nil {
-		return 0, nil, fmt.Errorf("list changes: %w", err)
+		return Changes{}, fmt.Errorf("list changes: %w", err)
 	}
-	return modseq, changed, nil
+	return result, nil
+}
+
+// deleted returns the UIDs with the flag \Deleted in a folder.
+func (s *Store) deleted(ctx context.Context, userID, mailboxID int64) ([]uint32, error) {
+	const query = `
+		SELECT uid FROM messages
+		WHERE user_id = $1 AND mailbox_id = $2 AND '\Deleted' = ANY (flags) ORDER BY uid`
+	rows, err := s.pool.Query(ctx, query, userID, mailboxID)
+	if err != nil {
+		return nil, fmt.Errorf("list deleted messages: %w", err)
+	}
+	uids, err := pgx.CollectRows(rows, pgx.RowTo[uint32])
+	if err != nil {
+		return nil, fmt.Errorf("list deleted messages: %w", err)
+	}
+	return uids, nil
+}
+
+// expunge removes messages with the flag \Deleted in one transaction, under the
+// same row lock as changeFlags. So the flag cannot go away in between, and
+// whoever sees the new MODSEQ also sees that the messages are gone.
+func (s *Store) expunge(ctx context.Context, userID, mailboxID int64, uids []uint32) (removed []uint32, err error) {
+	const remove = `
+		WITH removed AS (
+			DELETE FROM messages
+			WHERE user_id = $1 AND mailbox_id = $2 AND uid = ANY ($3::bigint[]) AND '\Deleted' = ANY (flags)
+			RETURNING uid
+		)
+		SELECT uid FROM removed ORDER BY uid`
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		var modseq int64
+		if err := tx.QueryRow(ctx, lockMailbox, userID, mailboxID).Scan(&modseq); err != nil {
+			return fmt.Errorf("lock mailbox: %w", err)
+		}
+		rows, err := tx.Query(ctx, remove, userID, mailboxID, uids)
+		if err != nil {
+			return fmt.Errorf("delete messages: %w", err)
+		}
+		if removed, err = pgx.CollectRows(rows, pgx.RowTo[uint32]); err != nil {
+			return fmt.Errorf("delete messages: %w", err)
+		}
+		if len(removed) == 0 {
+			return nil
+		}
+		if _, err := tx.Exec(ctx, advanceModSeq, userID, mailboxID, modseq+1); err != nil {
+			return fmt.Errorf("advance modseq: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("expunge: %w", err)
+	}
+	return removed, nil
 }

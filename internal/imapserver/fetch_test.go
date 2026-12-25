@@ -127,17 +127,6 @@ func TestNewMail(t *testing.T) {
 		{"FETCH 5:* UID", []string{"* 5 FETCH (UID 9)", "* 6 FETCH (UID 10)", fetched}},
 		{"NOOP", []string{noop}},
 	})
-
-	// A message that is gone keeps its number until #10.
-	if _, err := mail.pool.Exec(t.Context(), "DELETE FROM messages WHERE uid = 2"); err != nil {
-		t.Fatalf("delete: %v", err)
-	}
-	check(t, mail.alice, []exchange{
-		{"FETCH 1:3 UID", []string{"* 1 FETCH (UID 1)", "* 3 FETCH (UID 5)", fetched}},
-		{"UID SEARCH FLAGGED", []string{"* SEARCH", uidSearched}},
-		{"SEARCH DELETED", []string{"* SEARCH 3", searched}},
-		{"CLOSE", []string{"a OK CLOSE completed"}},
-	})
 }
 
 // TestBetweenUsers reads what only the other user has, with every number that

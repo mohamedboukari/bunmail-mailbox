@@ -1,0 +1,5 @@
+kind: Added
+body: Mail apps can delete messages for good. Other devices with the same folder open are told when it is safe, so a message number never points to another message.
+time: 2026-12-24T17:56:45.800046+01:00
+custom:
+    Issue: "10"

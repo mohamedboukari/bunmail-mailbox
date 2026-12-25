@@ -202,13 +202,13 @@ func TestFolders(t *testing.T) {
 		{"alice", "UNSUBSCRIBE Nothing", []string{noMailbox}},
 
 		{"alice", "SELECT INBOX", append(selected("4", "9", "77", changeable), "a OK [READ-WRITE] SELECT completed")},
-		{"alice", "EXPUNGE", []string{"a OK EXPUNGE completed"}},
+		{"alice", "EXPUNGE", []string{"* 3 EXPUNGE", "a OK EXPUNGE completed"}},
 		{"alice", "EXAMINE Entw&APw-rfe", append(append([]string{"* OK [CLOSED] Previous mailbox is now closed"}, selected("0", "1", "78", "")...), "a OK [READ-ONLY] EXAMINE completed")},
 		{"alice", "EXPUNGE", []string{readOnly}},
 		{"alice", "CLOSE", []string{"a OK CLOSE completed"}},
-		{"alice", "SELECT INBOX", append(selected("4", "9", "77", changeable), "a OK [READ-WRITE] SELECT completed")},
+		{"alice", "SELECT INBOX", append(selected("3", "9", "77", changeable), "a OK [READ-WRITE] SELECT completed")},
 		{"alice", "CLOSE", []string{"a OK CLOSE completed"}},
-		{"alice", "SELECT INBOX", append(selected("4", "9", "77", changeable), "a OK [READ-WRITE] SELECT completed")},
+		{"alice", "SELECT INBOX", append(selected("3", "9", "77", changeable), "a OK [READ-WRITE] SELECT completed")},
 		{"alice", "UNSELECT", []string{"a OK UNSELECT completed"}},
 		{"alice", "SELECT Nothing", []string{noMailbox}},
 

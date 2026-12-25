@@ -107,8 +107,10 @@ Mail apps connect to port 993 (implicit TLS), log in with the address and an app
 - **No message is an error.** Broken mail is common and has to be readable. A line in the header that is no field is skipped, and a part that cannot be taken apart is shown as plain text.
 - **Limits of the parser:** 50 levels, 1,000 parts, and 256 KiB of one header (1 MiB of all in a message). What lies behind them is still in the message, only not described.
 - **Flags:** a mail app can change the five system flags and set keywords of its own (labels), at most 32 per message with 64 characters each. Downloading a message marks it as read, unless the client asks with `PEEK` or opened the folder read-only. When marking fails, the message is delivered all the same.
-- **Every change gets the next MODSEQ of its folder,** under the row lock of the mailbox that new mail takes too, so changes become visible in order. A session remembers the MODSEQ it has seen, and after each command asks for what came later: new mail, and flags changed by another device. It does not repeat its own changes, unless another one came in between.
+- **Every change gets the next MODSEQ of its folder,** under the row lock of the mailbox that new mail takes too, so changes become visible in order. A session remembers the MODSEQ it has seen, and after each command asks for what came later: new mail, flags changed by another device, and removed messages. It does not repeat its own changes, unless another one came in between.
 - **Large changes go in steps** of 1,000 messages, so new mail does not wait for all of them. When one step fails, the ones before it stay.
+- **Removing messages is final.** `EXPUNGE`, `UID EXPUNGE` and `CLOSE` remove what a client marked with `\Deleted`. The flag is checked again under the row lock, so a message that another device has just unmarked stays. The file stays until the sweep (#40), because other users can have the same message. Each step that removes something is logged with the user, the folder and how many.
+- **How a session learns that a message is gone:** nothing keeps a record of removed messages. When the folder has fewer messages than the session knows, it reads the list of UIDs again and reports what is missing. It does so only after commands where IMAP allows it, so never after `FETCH`, `STORE` or `SEARCH`: a client may have sent its next command already, with the old numbers. Until then a removed message keeps its number and is left out of the answers.
 - **`SEARCH`** works by number, flag, arrival date and size. A search in the text or the headers is refused until #17.
 - **On a stop** every client gets a `BYE` and has 3 seconds to take it.
 - **`go-imap` is a beta**, pinned to an exact version. Only `internal/imapserver` uses it. What the library does not do is done there: the limits before the login, waiting for sessions at a stop, and a context for each command.
@@ -138,11 +140,11 @@ internal/
   db/          db.go (pool), migrate.go
   users/       service.go, store.go, password.go (argon2id), types.go
   mailboxes/   service.go, store.go, types.go
-  messages/    service.go, flags.go (rules for flags), store.go, blobs.go (raw bytes on disk), types.go
+  messages/    service.go, flags.go (rules for flags), expunge.go, store.go, blobs.go (raw bytes on disk), types.go
   rfc822/      parse.go (parts), header.go, value.go, envelope.go (raw message -> where its parts are)
   ingest/      handler.go, service.go, catchup.go, store.go
   bunmail/     client.go, inbound.go, sending_keys.go, shorten.go, types.go
-  imapserver/  server.go, listener.go (limits, TLS), certificate.go (reload), session.go, folders.go, fetch.go, content.go (parts of a message), flags.go, search.go, unavailable.go, logger.go
+  imapserver/  server.go, listener.go (limits, TLS), certificate.go (reload), session.go, folders.go, fetch.go, content.go (parts of a message), flags.go, expunge.go, search.go, unavailable.go, logger.go
   middleware/  throttle.go, context.go
   logx/        redact.go, context.go
 migrations/                     SQL migrations (NNNN_name.sql) and migrations.go, which embeds them

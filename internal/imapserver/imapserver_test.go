@@ -97,6 +97,9 @@ type fakeMessages struct {
 	down    error
 	message messages.Message
 	raw     messages.Raw
+	// flagged is set after the message got other flags, gone after it was
+	// removed, and listDown while the lists of messages cannot be read.
+	flagged, gone, listDown bool
 }
 
 func (f *fakeMessages) set(change func(*fakeMessages)) {
@@ -108,17 +111,40 @@ func (f *fakeMessages) set(change func(*fakeMessages)) {
 func (f *fakeMessages) UIDs(context.Context, int64, int64) ([]uint32, error) {
 	f.mutex.Lock()
 	defer f.mutex.Unlock()
+	if f.listDown {
+		return nil, errors.New("query was cancelled")
+	}
+	if f.gone {
+		return nil, f.down
+	}
 	return []uint32{1}, f.down
 }
 
-// Changes has the arrival of the message as MODSEQ 1.
-func (f *fakeMessages) Changes(_ context.Context, _, _, since int64) (int64, []messages.MessageFlags, error) {
+// Changes has the arrival of the message as MODSEQ 1, and its end as 3.
+func (f *fakeMessages) Changes(_ context.Context, _, _, since int64) (messages.Changes, error) {
 	f.mutex.Lock()
 	defer f.mutex.Unlock()
-	if f.down != nil || since >= 1 {
-		return since, nil, f.down
+	switch {
+	case f.down != nil:
+		return messages.Changes{}, f.down
+	case f.gone:
+		return messages.Changes{ModSeq: 3}, nil
+	case f.flagged && since < 2:
+		return messages.Changes{ModSeq: 2, Count: 1, Messages: []messages.MessageFlags{{UID: 1}}}, nil
+	case since == 0:
+		return messages.Changes{ModSeq: 1, Count: 1, Messages: []messages.MessageFlags{{UID: 1}}}, nil
+	default:
+		return messages.Changes{ModSeq: since}, nil
 	}
-	return 1, []messages.MessageFlags{{UID: 1}}, nil
+}
+
+func (f *fakeMessages) Deleted(ctx context.Context, userID, mailboxID int64) ([]uint32, error) {
+	return f.UIDs(ctx, userID, mailboxID)
+}
+
+// Expunge always fails, like ChangeFlags.
+func (*fakeMessages) Expunge(context.Context, int64, int64, []uint32) ([]uint32, error) {
+	return nil, errors.New("database is read-only")
 }
 
 // ChangeFlags always fails, as with a database that can only be read.

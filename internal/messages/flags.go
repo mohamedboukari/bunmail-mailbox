@@ -51,6 +51,19 @@ type FlagResult struct {
 	Messages []MessageFlags
 }
 
+// Changes is what happened in a folder since a MODSEQ.
+type Changes struct {
+	// ModSeq is the highest one in the folder now. When it is still the same,
+	// nothing happened, and the rest is empty.
+	ModSeq int64
+	// Count is the number of messages in the folder. There is no record of the
+	// removed ones: whoever knows more messages than this has to list them
+	// again.
+	Count int
+	// Messages are the new ones and those with other flags, by ascending UID.
+	Messages []MessageFlags
+}
+
 // ChangeFlags changes the flags of the messages with these UIDs in a folder of
 // the user: of all of them, or of none when it fails. A message that does not
 // exist is left out. It returns ErrBadFlag or ErrFlagLimit for flags that are
@@ -64,10 +77,9 @@ func (s *Service) ChangeFlags(ctx context.Context, userID, mailboxID int64, uids
 	return s.store.changeFlags(ctx, userID, mailboxID, uids, change)
 }
 
-// Changes returns the messages of a folder that are new or have other flags
-// since the folder had this MODSEQ as its highest, by ascending UID, and the
-// highest one now.
-func (s *Service) Changes(ctx context.Context, userID, mailboxID, since int64) (modseq int64, changed []MessageFlags, err error) {
+// Changes returns what happened in a folder of the user since it had this
+// MODSEQ as its highest.
+func (s *Service) Changes(ctx context.Context, userID, mailboxID, since int64) (Changes, error) {
 	return s.store.changes(ctx, userID, mailboxID, since)
 }
 

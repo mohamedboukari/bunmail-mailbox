@@ -25,6 +25,8 @@ type openFolder struct {
 	uids []uint32
 	// modseq is the MODSEQ up to which the client knows all changes.
 	modseq int64
+	// removed tells that some of uids are gone, and the client does not know.
+	removed bool
 	// readOnly is set by EXAMINE. The library passes on the commands that
 	// change something all the same, so each of them has to look at it.
 	readOnly bool
@@ -173,15 +175,6 @@ func (s *session) Select(name string, options *imap.SelectOptions) (*imap.Select
 // Unselect closes the folder.
 func (s *session) Unselect() error {
 	s.open = nil
-	return nil
-}
-
-// Expunge answers EXPUNGE, and is also called by CLOSE. It does not
-// remove anything yet, which is the second half of #10.
-func (s *session) Expunge(*goimap.ExpungeWriter, *imap.UIDSet) error {
-	if s.open.readOnly {
-		return errReadOnly
-	}
 	return nil
 }
 
