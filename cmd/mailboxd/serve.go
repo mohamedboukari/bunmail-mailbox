@@ -58,7 +58,11 @@ func serve(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, logger *
 	mailboxService := mailboxes.NewService(mailboxes.NewStore(pool))
 	userService := users.NewService(users.NewStore(pool), mailboxService)
 	messageService := messages.NewService(messages.NewStore(pool), blobs)
-	imapServer, err := imapserver.NewServer(cfg.IMAP.TLSCertFile, cfg.IMAP.TLSKeyFile, imapserver.Services{
+	imapServer, err := imapserver.NewServer(imapserver.Options{
+		TLSCertFile:         cfg.IMAP.TLSCertFile,
+		TLSKeyFile:          cfg.IMAP.TLSKeyFile,
+		MaxConnectionsPerIP: cfg.IMAP.MaxConnectionsPerIP,
+	}, imapserver.Services{
 		Accounts: userService,
 		Folders:  mailboxService,
 		Messages: messageService,

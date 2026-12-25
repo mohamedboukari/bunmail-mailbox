@@ -51,12 +51,12 @@ func TestLoad(t *testing.T) {
 		{
 			name: "defaults",
 			edit: func(map[string]string) {},
-			want: IMAP{ListenAddr: ":993", TLSCertFile: "/certs/fullchain.pem", TLSKeyFile: "/certs/privkey.pem"},
+			want: IMAP{ListenAddr: ":993", TLSCertFile: "/certs/fullchain.pem", TLSKeyFile: "/certs/privkey.pem", MaxConnectionsPerIP: 50},
 		},
 		{
 			name: "custom listen address with host",
 			edit: func(env map[string]string) { env[envIMAPListenAddr] = "127.0.0.1:1993" },
-			want: IMAP{ListenAddr: "127.0.0.1:1993", TLSCertFile: "/certs/fullchain.pem", TLSKeyFile: "/certs/privkey.pem"},
+			want: IMAP{ListenAddr: "127.0.0.1:1993", TLSCertFile: "/certs/fullchain.pem", TLSKeyFile: "/certs/privkey.pem", MaxConnectionsPerIP: 50},
 		},
 		{
 			name: "values are trimmed and blank listen address falls back",
@@ -64,7 +64,7 @@ func TestLoad(t *testing.T) {
 				env[envIMAPListenAddr] = "   "
 				env[envIMAPTLSCertFile] = "  /certs/fullchain.pem\n"
 			},
-			want: IMAP{ListenAddr: ":993", TLSCertFile: "/certs/fullchain.pem", TLSKeyFile: "/certs/privkey.pem"},
+			want: IMAP{ListenAddr: ":993", TLSCertFile: "/certs/fullchain.pem", TLSKeyFile: "/certs/privkey.pem", MaxConnectionsPerIP: 50},
 		},
 		{
 			name:     "missing certificate",
@@ -89,6 +89,23 @@ func TestLoad(t *testing.T) {
 			edit:     func(env map[string]string) { env[envIMAPListenAddr] = ":70000" },
 			wantErr:  []error{ErrInvalid},
 			wantKeys: []string{envIMAPListenAddr},
+		},
+		{
+			name: "fewer connections per ip",
+			edit: func(env map[string]string) { env[envIMAPMaxConnectionsPerIP] = "1" },
+			want: IMAP{ListenAddr: ":993", TLSCertFile: "/certs/fullchain.pem", TLSKeyFile: "/certs/privkey.pem", MaxConnectionsPerIP: 1},
+		},
+		{
+			name:     "no connections per ip",
+			edit:     func(env map[string]string) { env[envIMAPMaxConnectionsPerIP] = "0" },
+			wantErr:  []error{ErrInvalid},
+			wantKeys: []string{envIMAPMaxConnectionsPerIP},
+		},
+		{
+			name:     "more connections per ip than in total",
+			edit:     func(env map[string]string) { env[envIMAPMaxConnectionsPerIP] = "1001" },
+			wantErr:  []error{ErrInvalid},
+			wantKeys: []string{envIMAPMaxConnectionsPerIP},
 		},
 		{
 			name:     "missing database url",
@@ -252,6 +269,7 @@ func TestLoad(t *testing.T) {
 				env[envIMAPListenAddr] = ":0"
 				delete(env, envIMAPTLSCertFile)
 				delete(env, envIMAPTLSKeyFile)
+				env[envIMAPMaxConnectionsPerIP] = "many"
 				delete(env, envDatabaseURL)
 				delete(env, envWebhookSigningKey)
 				delete(env, envBunMailURL)
@@ -259,7 +277,7 @@ func TestLoad(t *testing.T) {
 				delete(env, envBlobDir)
 			},
 			wantErr:  []error{ErrInvalid, ErrMissing},
-			wantKeys: []string{envIMAPListenAddr, envIMAPTLSCertFile, envIMAPTLSKeyFile, envDatabaseURL, envWebhookSigningKey, envBunMailURL, envBunMailAdminKey, envBlobDir},
+			wantKeys: []string{envIMAPListenAddr, envIMAPTLSCertFile, envIMAPTLSKeyFile, envIMAPMaxConnectionsPerIP, envDatabaseURL, envWebhookSigningKey, envBunMailURL, envBunMailAdminKey, envBlobDir},
 		},
 	}
 
@@ -379,6 +397,7 @@ func TestErrorsNeverContainValues(t *testing.T) {
 		value string
 	}{
 		{name: "listen address", key: envIMAPListenAddr, value: secret},
+		{name: "connections per ip", key: envIMAPMaxConnectionsPerIP, value: secret},
 		{name: "database url with a bad scheme", key: envDatabaseURL, value: "mysql://mailbox:" + secret + "@localhost/mailbox"},
 		{name: "database url that does not parse", key: envDatabaseURL, value: "postgres://mailbox:" + secret + "@local host/%zz"},
 		{name: "bunmail url with credentials", key: envBunMailURL, value: "http://me:" + secret + "@bunmail"},

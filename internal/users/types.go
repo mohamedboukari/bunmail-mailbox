@@ -4,6 +4,7 @@ package users
 
 import (
 	"errors"
+	"fmt"
 	"time"
 )
 
@@ -13,6 +14,9 @@ var (
 	// unknown address, a wrong or revoked password and a disabled user, so an
 	// answer never tells which addresses exist.
 	ErrBadLogin = errors.New("address or password is not accepted")
+	// ErrRepeatedLogin is the ErrBadLogin of a login that was refused a moment
+	// ago and is not checked again.
+	ErrRepeatedLogin = fmt.Errorf("%w, like a moment ago", ErrBadLogin)
 	// ErrBadAddress reports something that cannot be the address of a user.
 	ErrBadAddress = errors.New("not a usable email address")
 	// ErrUserExists reports an address that already belongs to a user.
@@ -27,6 +31,17 @@ var (
 	// ErrNoAppPassword reports a name without a live app password.
 	ErrNoAppPassword = errors.New("no such app password")
 )
+
+// LockedError reports a login that was refused, right or wrong, because of too
+// many wrong ones from the same client.
+type LockedError struct {
+	// Until is when the client may log in again.
+	Until time.Time
+	// Started is set for the wrong login that locked the client.
+	Started bool
+}
+
+func (*LockedError) Error() string { return "too many wrong logins from this client" }
 
 // User is one account.
 type User struct {

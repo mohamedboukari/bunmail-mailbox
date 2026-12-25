@@ -8,14 +8,23 @@ import (
 
 // Environment variables read by loadIMAP.
 const (
-	envIMAPListenAddr  = "IMAP_LISTEN_ADDR"
-	envIMAPTLSCertFile = "IMAP_TLS_CERT_FILE"
-	envIMAPTLSKeyFile  = "IMAP_TLS_KEY_FILE"
+	envIMAPListenAddr          = "IMAP_LISTEN_ADDR"
+	envIMAPTLSCertFile         = "IMAP_TLS_CERT_FILE"
+	envIMAPTLSKeyFile          = "IMAP_TLS_KEY_FILE"
+	envIMAPMaxConnectionsPerIP = "IMAP_MAX_CONNECTIONS_PER_IP"
 )
 
 // defaultIMAPListenAddr is the IMAPS port on every interface. IMAP is served
 // with implicit TLS only (RFC 8314), so there is no plaintext 143 default.
 const defaultIMAPListenAddr = ":993"
+
+// defaultIMAPMaxConnectionsPerIP is enough for about ten mail apps behind one
+// address: each opens about five connections. More than the server accepts in
+// total makes no sense.
+const (
+	defaultIMAPMaxConnectionsPerIP = "50"
+	highestIMAPMaxConnectionsPerIP = 1000
+)
 
 // IMAP holds the IMAP listener settings.
 type IMAP struct {
@@ -25,6 +34,9 @@ type IMAP struct {
 	TLSCertFile string
 	// TLSKeyFile is the path to the PEM private key for TLSCertFile.
 	TLSKeyFile string
+	// MaxConnectionsPerIP is how many connections one IPv4 address, or one IPv6
+	// /64 network, may have open at once.
+	MaxConnectionsPerIP int
 }
 
 // loadIMAP reads the IMAP section. The certificate and key are required
@@ -48,10 +60,16 @@ func loadIMAP(lookup LookupFunc) (IMAP, error) {
 		errs = append(errs, err)
 	}
 
+	perIP, err := parseInt(envIMAPMaxConnectionsPerIP,
+		optionalEnv(lookup, envIMAPMaxConnectionsPerIP, defaultIMAPMaxConnectionsPerIP), 1, highestIMAPMaxConnectionsPerIP)
+	if err != nil {
+		errs = append(errs, err)
+	}
+
 	if len(errs) > 0 {
 		return IMAP{}, errors.Join(errs...)
 	}
-	return IMAP{ListenAddr: addr, TLSCertFile: cert, TLSKeyFile: key}, nil
+	return IMAP{ListenAddr: addr, TLSCertFile: cert, TLSKeyFile: key, MaxConnectionsPerIP: perIP}, nil
 }
 
 // validateListenAddr checks that addr is host:port with a port from 1 to

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -22,13 +23,15 @@ type Service struct {
 	store   *Store
 	folders Folders
 	hasher  *hasher
+	// throttle is asked before and after each check of a password.
+	throttle *throttle
 	// generate makes the label and the secret of a new app password.
 	generate func() (label, secret string)
 }
 
 // NewService returns a Service on store.
 func NewService(store *Store, folders Folders) *Service {
-	return &Service{store: store, folders: folders, hasher: newHasher(argon2.IDKey), generate: newAppPassword}
+	return &Service{store: store, folders: folders, hasher: newHasher(argon2.IDKey), throttle: newThrottle(), generate: newAppPassword}
 }
 
 // Create adds a user with the standard folders. They cannot log in before they
@@ -154,10 +157,20 @@ func (s *Service) RevokeAppPassword(ctx context.Context, address, name string) e
 	return nil
 }
 
-// Authenticate checks a login. Every login that is refused gets the same
-// ErrBadLogin after the same work: one query and one hash, also for an address
-// that does not exist. Any other error means the login could not be checked.
-func (s *Service) Authenticate(ctx context.Context, address, password string) (Login, error) {
+// Authenticate checks a login from client, which is an IPv4 address or an IPv6
+// network. Every login that is wrong gets the same ErrBadLogin after the same
+// work: one query and one hash, also for an address that does not exist.
+//
+// Two kinds are refused without any work: the same wrong login again within a
+// few minutes, with ErrRepeatedLogin, and every login from a client with too
+// many wrong ones, with a *LockedError. Any other error means the login could
+// not be checked, which is not counted.
+func (s *Service) Authenticate(ctx context.Context, client netip.Prefix, address, password string) (Login, error) {
+	attempt := s.throttle.attempt(address, password)
+	if err := s.throttle.before(client, attempt); err != nil {
+		return Login{}, err
+	}
+
 	// What cannot be right goes on as empty text, which matches no row.
 	address, err := cleanAddress(address)
 	if err != nil {
@@ -173,8 +186,8 @@ func (s *Service) Authenticate(ctx context.Context, address, password string) (L
 	if err != nil {
 		return Login{}, fmt.Errorf("check login: %w", err)
 	}
-	if !ok {
-		return Login{}, ErrBadLogin
+	if err := s.throttle.after(client, attempt, ok); err != nil {
+		return Login{}, err
 	}
 	if err := s.store.markUsed(ctx, login.AppPasswordID); err != nil {
 		return Login{}, fmt.Errorf("check login: %w", err)

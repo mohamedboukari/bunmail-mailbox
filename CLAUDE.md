@@ -68,7 +68,7 @@ Ingest (internal/ingest: BunMail webhook → raw fetch → store per user)
 - **Features** (`internal/<feature>/`): one package per feature (`users`, `mailboxes`, `messages`, `ingest`). Business logic sits in `service.go`; SQL sits in `store.go`. See Feature layout below.
 - **IMAP** (`internal/imapserver/`): translates IMAP commands to service calls. No business logic and no SQL here.
 - **BunMail client** (`internal/bunmail/`): the only code that calls BunMail's API. Its own package because both `ingest` and `users` need it, and `ingest` uses `users`.
-- **Middleware** (`internal/middleware/`): login throttling and request or session context.
+- **Middleware** (`internal/middleware/`): request or session context. The lockout after wrong logins is in `internal/users/`, so that every way to log in has it.
 - **Database** (`internal/db/` and `migrations/`): connection pool, migration runner, SQL migrations.
 - **Config** (`internal/config/`): env parsing and validation; the service refuses to boot on a bad value.
 - **Helpers** (`internal/logx/`): shared helpers only (redaction, log context). See Boundaries.
@@ -87,8 +87,8 @@ internal/
   rfc822/      parse.go, header.go, value.go, envelope.go   (finds the parts of a raw message)
   ingest/      handler.go (webhook, thin), service.go, catchup.go, store.go
   bunmail/     client.go, inbound.go, sending_keys.go (BunMail API client)
-  imapserver/  server.go, listener.go, certificate.go, session.go, folders.go, fetch.go, content.go, flags.go, expunge.go, append.go, copy.go, search.go   (thin adapter over go-imap v2)
-  middleware/  throttle.go, context.go
+  imapserver/  server.go, listener.go, connections.go, warner.go, certificate.go, session.go, folders.go, fetch.go, content.go, flags.go, expunge.go, append.go, copy.go, search.go   (thin adapter over go-imap v2)
+  middleware/  context.go
   logx/        redact.go, context.go
 migrations/                     SQL migrations
 docs/                           plan and module docs

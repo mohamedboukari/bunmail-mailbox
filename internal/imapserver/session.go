@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"log/slog"
+	"net/netip"
 	"time"
 
 	"github.com/emersion/go-imap/v2"
@@ -24,6 +25,12 @@ const (
 	commandTimeout = 30 * time.Second
 	// byeTimeout is how long a client may take to read the goodbye.
 	byeTimeout = 3 * time.Second
+	// maxWrongLogins is how many wrong logins end a connection.
+	maxWrongLogins = 3
+	// hangUpDelay is the time between the answer to a login that ends the
+	// connection and the goodbye. The library writes the answer after Login has
+	// returned, and the goodbye must not come first.
+	hangUpDelay = time.Second
 	// maxAddressLength is the longest an email address can be.
 	maxAddressLength = 254
 )
@@ -46,15 +53,22 @@ type session struct {
 	ctx    context.Context
 	cancel context.CancelCauseFunc
 
-	// logins tells watch about the login.
+	// logins tells watch about the login, and hangUp about the refused one that
+	// ends the connection.
 	logins chan users.Login
-	// login and open are only used by the commands.
-	login users.Login
+	hangUp chan struct{}
+	// client, wrong, refusal, login and open are only used by the commands.
+	client netip.Prefix
+	// wrong counts the wrong logins. After too many, refusal is the answer to
+	// every further one.
+	wrong   int
+	refusal error
+	login   users.Login
 	// open is the selected folder, or nil.
 	open *openFolder
 }
 
-// newSession starts the session of a client that holds a slot.
+// newSession starts the session of a connection that is counted.
 func (s *Server) newSession(ctx context.Context, conn *goimap.Conn) *session {
 	ctx, cancel := context.WithCancelCause(ctx)
 	created := &session{
@@ -65,6 +79,8 @@ func (s *Server) newSession(ctx context.Context, conn *goimap.Conn) *session {
 		ctx:    ctx,
 		cancel: cancel,
 		logins: make(chan users.Login, 1),
+		hangUp: make(chan struct{}, 1),
+		client: clientOf(conn.NetConn()),
 	}
 	go created.watch(ctx)
 	return created
@@ -76,12 +92,12 @@ func (s *session) Close() error {
 	if s.login.UserID != 0 {
 		s.logger.InfoContext(s.ctx, "imap session closed", "user_id", s.login.UserID, "duration_ms", time.Since(s.start).Milliseconds())
 	}
-	<-s.server.slots
+	s.server.connections.remove(s.client)
 	return nil
 }
 
-// watch ends the session when the client does not log in, when the login stops
-// being valid, and when the server stops.
+// watch ends the session when the client does not log in or fails too often,
+// when the login stops being valid, and when the server stops.
 func (s *session) watch(ctx context.Context) {
 	timeout := time.NewTimer(loginTimeout)
 	defer timeout.Stop()
@@ -92,6 +108,14 @@ func (s *session) watch(ctx context.Context) {
 		return
 	case <-timeout.C:
 		s.end(ctx, "Too slow to log in")
+		return
+	case <-s.hangUp:
+		select {
+		case <-ctx.Done():
+			s.stopped(ctx)
+		case <-time.After(hangUpDelay):
+			s.end(ctx, "Too many failed logins")
+		}
 		return
 	case login = <-s.logins:
 	}
@@ -167,11 +191,29 @@ func (s *session) drop() {
 // Login checks the address and the app password. The library also calls it for
 // AUTHENTICATE PLAIN.
 func (s *session) Login(address, password string) error {
+	if s.refusal != nil {
+		return s.refusal
+	}
 	ctx, cancel := s.command()
 	defer cancel()
-	login, err := s.server.services.Accounts.Authenticate(ctx, address, password)
+	login, err := s.server.services.Accounts.Authenticate(ctx, s.client, address, password)
+	if locked, ok := errors.AsType[*users.LockedError](err); ok {
+		if locked.Started {
+			s.logger.WarnContext(ctx, "imap client locked after too many wrong logins", "address", redact(address), "client", s.client.String(), "until", locked.Until)
+		} else {
+			s.server.warner.warn(ctx, s.logger, "imap login refused, the client is locked", "address", redact(address), "until", locked.Until)
+		}
+		return s.refuseAll(errLocked)
+	}
 	if errors.Is(err, users.ErrBadLogin) {
-		s.logger.WarnContext(ctx, "imap login refused", "address", redact(address))
+		if errors.Is(err, users.ErrRepeatedLogin) {
+			s.server.warner.warn(ctx, s.logger, "imap login refused again, nothing changed", "address", redact(address))
+		} else {
+			s.logger.WarnContext(ctx, "imap login refused", "address", redact(address))
+		}
+		if s.wrong++; s.wrong >= maxWrongLogins {
+			return s.refuseAll(goimap.ErrAuthFailed)
+		}
 		return goimap.ErrAuthFailed
 	}
 	if err != nil {
@@ -187,6 +229,14 @@ func (s *session) Login(address, password string) error {
 	return nil
 }
 
+// refuseAll ends the connection soon, and until then answers every login with
+// answer. It returns answer.
+func (s *session) refuseAll(answer error) error {
+	s.refusal = answer
+	s.hangUp <- struct{}{}
+	return answer
+}
+
 // Idle runs until the client ends it or the connection is closed.
 func (*session) Idle(_ *goimap.UpdateWriter, stop <-chan struct{}) error {
 	<-stop
@@ -198,6 +248,14 @@ var errTryLater = &imap.Error{
 	Type: imap.StatusResponseTypeNo,
 	Code: imap.ResponseCodeUnavailable,
 	Text: "Temporary problem, please try again later",
+}
+
+// errLocked answers a login from a client with too many wrong ones. It is not
+// "wrong password": the password may be right.
+var errLocked = &imap.Error{
+	Type: imap.StatusResponseTypeNo,
+	Code: imap.ResponseCodeUnavailable,
+	Text: "Too many failed logins from your network, please try again later",
 }
 
 // redact prepares what a client sent as its address for the log.
