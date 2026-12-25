@@ -20,5 +20,3 @@ func (unavailable) Create(string, *imap.CreateOptions) error { return errNotAvai
 func (unavailable) Delete(string) error { return errNotAvailable }
 
 func (unavailable) Rename(string, string, *imap.RenameOptions) error { return errNotAvailable }
-
-func (unavailable) Copy(imap.NumSet, string) (*imap.CopyData, error) { return nil, errNotAvailable }

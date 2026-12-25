@@ -112,7 +112,8 @@ Mail apps connect to port 993 (implicit TLS), log in with the address and an app
 - **Removing messages is final.** `EXPUNGE`, `UID EXPUNGE` and `CLOSE` remove what a client marked with `\Deleted`. The flag is checked again under the row lock, so a message that another device has just unmarked stays. The file stays until the sweep (#40), because other users can have the same message. Each step that removes something is logged with the user, the folder and how many.
 - **How a session learns that a message is gone:** nothing keeps a record of removed messages. When the folder has fewer messages than the session knows, it reads the list of UIDs again and reports what is missing. It does so only after commands where IMAP allows it, so never after `FETCH`, `STORE` or `SEARCH`: a client may have sent its next command already, with the old numbers. Until then a removed message keeps its number and is left out of the answers.
 - **Storing messages:** `APPEND` keeps a sent message or a draft exactly as the client sends it, with its date and flags, and returns its UID (`APPENDUID`). The limit is 36 MiB, which is more than BunMail sends at its highest setting. The bytes go to disk while they arrive, never as a whole in memory, and the client has 1 minute for each piece. When the connection ends in the middle, nothing is kept.
-- **A label that cannot be stored does not cost the message:** with `APPEND`, unlike `STORE`, it is left out and the rest is kept. A folder that does not exist is refused with `TRYCREATE`; creating folders is #17.
+- **A label that cannot be stored does not cost the message:** with `APPEND`, unlike `STORE`, it is left out and the rest is kept. A folder that does not exist is refused with `TRYCREATE`, also by `COPY` and `MOVE`; creating folders is #17.
+- **Copying and moving:** a copy is a new row that points to the same file, with the same flags and date. A move changes the folder and the UID of the row, so a message is never in both folders or in none, and one that BunMail delivers again does not come back. The answer has the new UIDs (`COPYUID`). Both are all or nothing, unlike flags and removing: IMAP demands it for `COPY`, and a folder that is half moved helps nobody. The rows of both folders are locked, always in the same order. A session with the source folder open learns that a message is gone as after `EXPUNGE`.
 - **`SEARCH`** works by number, flag, arrival date and size. A search in the text or the headers is refused until #17.
 - **On a stop** every client gets a `BYE` and has 3 seconds to take it.
 - **`go-imap` is a beta**, pinned to an exact version. Only `internal/imapserver` uses it. What the library does not do is done there: the limits before the login, waiting for sessions at a stop, and a context for each command.
@@ -142,11 +143,11 @@ internal/
   db/          db.go (pool), migrate.go
   users/       service.go, store.go, password.go (argon2id), types.go
   mailboxes/   service.go, store.go, types.go
-  messages/    service.go, flags.go (rules for flags), expunge.go, store.go, blobs.go (raw bytes on disk), types.go
+  messages/    service.go, flags.go (rules for flags), expunge.go, copy.go, store.go, blobs.go (raw bytes on disk), types.go
   rfc822/      parse.go (parts), header.go, value.go, envelope.go (raw message -> where its parts are)
   ingest/      handler.go, service.go, catchup.go, store.go
   bunmail/     client.go, inbound.go, sending_keys.go, shorten.go, types.go
-  imapserver/  server.go, listener.go (limits, TLS), certificate.go (reload), session.go, folders.go, fetch.go, content.go (parts of a message), flags.go, expunge.go, append.go, search.go, unavailable.go, logger.go
+  imapserver/  server.go, listener.go (limits, TLS), certificate.go (reload), session.go, folders.go, fetch.go, content.go (parts of a message), flags.go, expunge.go, append.go, copy.go, search.go, unavailable.go, logger.go
   middleware/  throttle.go, context.go
   logx/        redact.go, context.go
 migrations/                     SQL migrations (NNNN_name.sql) and migrations.go, which embeds them

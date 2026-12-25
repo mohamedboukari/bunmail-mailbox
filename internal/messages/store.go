@@ -350,3 +350,93 @@ func (s *Store) expunge(ctx context.Context, userID, mailboxID int64, uids []uin
 	}
 	return removed, nil
 }
+
+// copy adds messages of one folder to another. A copy has no inbound id: that
+// one says which message BunMail delivered, and a user has it only once.
+func (s *Store) copy(ctx context.Context, userID, source, target int64, uids []uint32) (Copied, error) {
+	const insert = `
+		INSERT INTO messages (user_id, mailbox_id, uid, blob_id, size, internal_date, flags, modseq)
+		SELECT m.user_id, $3, copied.target, m.blob_id, m.size, m.internal_date, m.flags, $4
+		FROM messages m JOIN unnest($5::bigint[], $6::bigint[]) AS copied (source, target) ON copied.source = m.uid
+		WHERE m.user_id = $1 AND m.mailbox_id = $2`
+	return s.transfer(ctx, insert, userID, source, target, uids)
+}
+
+// move puts messages in another folder. It changes their rows, so they stay
+// what they were for everything else.
+func (s *Store) move(ctx context.Context, userID, source, target int64, uids []uint32) (Copied, error) {
+	const update = `
+		UPDATE messages m SET mailbox_id = $3, uid = moved.target, modseq = $4
+		FROM unnest($5::bigint[], $6::bigint[]) AS moved (source, target)
+		WHERE m.user_id = $1 AND m.mailbox_id = $2 AND m.uid = moved.source`
+	return s.transfer(ctx, update, userID, source, target, uids)
+}
+
+// transfer runs the statement of copy or move in one transaction, under the
+// row locks of both folders. They are always taken in the same order, so two
+// moves in opposite directions do not wait for each other forever.
+func (s *Store) transfer(ctx context.Context, statement string, userID, source, target int64, uids []uint32) (copied Copied, err error) {
+	const (
+		lock = `
+			SELECT id, next_uid, highest_modseq FROM mailboxes
+			WHERE user_id = $1 AND id IN ($2, $3) ORDER BY id FOR NO KEY UPDATE`
+		existing = `
+			SELECT uid FROM messages
+			WHERE user_id = $1 AND mailbox_id = $2 AND uid = ANY ($3::bigint[]) ORDER BY uid`
+		// A copy changes nothing in the source folder. Its MODSEQ goes up all
+		// the same, which costs the sessions there one look.
+		advance = `
+			UPDATE mailboxes
+			SET next_uid = next_uid + CASE WHEN id = $3 THEN $4::bigint ELSE 0 END, highest_modseq = highest_modseq + 1
+			WHERE user_id = $1 AND id IN ($2, $3)`
+	)
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, lock, userID, source, target)
+		if err != nil {
+			return fmt.Errorf("lock mailboxes: %w", err)
+		}
+		var id, modseq, targetModSeq int64
+		var uid, nextUID uint32
+		found := map[int64]bool{}
+		_, err = pgx.ForEachRow(rows, []any{&id, &uid, &modseq}, func() error {
+			found[id] = true
+			if id == target {
+				nextUID, targetModSeq = uid, modseq
+			}
+			return nil
+		})
+		if err != nil {
+			return fmt.Errorf("lock mailboxes: %w", err)
+		}
+		if !found[source] || !found[target] {
+			return errors.New("a mailbox is gone")
+		}
+
+		rows, err = tx.Query(ctx, existing, userID, source, uids)
+		if err != nil {
+			return fmt.Errorf("read uids: %w", err)
+		}
+		if copied.Source, err = pgx.CollectRows(rows, pgx.RowTo[uint32]); err != nil {
+			return fmt.Errorf("read uids: %w", err)
+		}
+		if len(copied.Source) == 0 {
+			return nil
+		}
+		copied.Target = make([]uint32, len(copied.Source))
+		for i := range copied.Target {
+			// After the highest UID comes 0, which the table does not accept.
+			copied.Target[i] = nextUID + uint32(i)
+		}
+		if _, err := tx.Exec(ctx, statement, userID, source, target, targetModSeq+1, copied.Source, copied.Target); err != nil {
+			return fmt.Errorf("write messages: %w", err)
+		}
+		if _, err := tx.Exec(ctx, advance, userID, source, target, len(copied.Source)); err != nil {
+			return fmt.Errorf("advance uid and modseq: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return Copied{}, fmt.Errorf("copy or move: %w", err)
+	}
+	return copied, nil
+}

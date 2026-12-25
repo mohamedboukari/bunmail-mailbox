@@ -240,6 +240,8 @@ func TestManyDevices(t *testing.T) {
 					d.do("SEARCH DELETED")
 				case choice == 8:
 					d.do("NOOP")
+				case choice == 9 && even:
+					d.do(fmt.Sprintf("MOVE %d Archive", number))
 				default:
 					d.do("FETCH 1:* UID")
 				}
@@ -255,6 +257,12 @@ func TestManyDevices(t *testing.T) {
 	})
 	busy.Wait()
 
+	// No message was moved twice.
+	var archived, different int
+	const archive = `SELECT count(*), count(DISTINCT m.bunmail_inbound_id) FROM messages m JOIN mailboxes b ON b.id = m.mailbox_id WHERE b.user_id = $1 AND b.name = 'Archive'`
+	if err := mail.pool.QueryRow(t.Context(), archive, mail.aliceID).Scan(&archived, &different); err != nil || archived == 0 || archived > different+1 {
+		t.Errorf("%d messages in the archive, %d different ones, %v", archived, different, err)
+	}
 	var stored []int
 	const query = `SELECT array_agg(m.uid ORDER BY m.uid) FROM messages m JOIN mailboxes b ON b.id = m.mailbox_id WHERE b.user_id = $1 AND b.name = 'INBOX'`
 	if err := mail.pool.QueryRow(t.Context(), query, mail.aliceID).Scan(&stored); err != nil {

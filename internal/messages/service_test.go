@@ -372,6 +372,9 @@ func TestReadWithoutADatabase(t *testing.T) {
 	if _, err := NewService(store, nil).Append(t.Context(), 1, 1, &Upload{}); err == nil {
 		t.Error("Append() error = nil")
 	}
+	if _, err := store.copy(t.Context(), 1, 1, 2, []uint32{1}); err == nil {
+		t.Error("copy() error = nil")
+	}
 	if _, err := store.deleted(t.Context(), 1, 1); err == nil {
 		t.Error("deleted() error = nil")
 	}

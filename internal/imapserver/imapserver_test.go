@@ -179,6 +179,15 @@ func (f *fakeMessages) Append(_ context.Context, _, _ int64, upload *messages.Up
 	return 2, nil
 }
 
+// Copy and Move always fail, like ChangeFlags.
+func (*fakeMessages) Copy(context.Context, int64, int64, int64, []uint32) (messages.Copied, error) {
+	return messages.Copied{}, errors.New("database is read-only")
+}
+
+func (f *fakeMessages) Move(ctx context.Context, userID, source, target int64, uids []uint32) (messages.Copied, error) {
+	return f.Copy(ctx, userID, source, target, uids)
+}
+
 func (f *fakeMessages) Get(context.Context, int64, int64, []uint32) ([]messages.Message, error) {
 	f.mutex.Lock()
 	defer f.mutex.Unlock()

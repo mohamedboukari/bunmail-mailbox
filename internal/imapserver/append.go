@@ -15,14 +15,6 @@ import (
 // about 35 MB at its highest setting, and a copy of all of that has to fit.
 const maxUploadSize = 36 << 20
 
-// errTryCreate answers an APPEND to a folder that does not exist. The code
-// tells the client that it could create it first.
-var errTryCreate = &imap.Error{
-	Type: imap.StatusResponseTypeNo,
-	Code: imap.ResponseCodeTryCreate,
-	Text: "No such mailbox",
-}
-
 // AppendLimit makes the library refuse larger messages before they are sent.
 func (*session) AppendLimit() uint32 { return maxUploadSize }
 
@@ -41,10 +33,7 @@ func (s *session) Append(name string, literal imap.LiteralReader, options *imap.
 
 func (s *session) upload(name string, from *steadyReader, options *imap.AppendOptions) (*imap.AppendData, error) {
 	start := time.Now()
-	folder, err := s.status("APPEND", name)
-	if errors.Is(err, errNoMailbox) {
-		return nil, errTryCreate
-	}
+	folder, err := s.target("APPEND", name)
 	if err != nil {
 		return nil, err
 	}
