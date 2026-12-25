@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"math/big"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -33,6 +34,9 @@ const (
 	testPassword = "test-password-not-a-real-one"
 )
 
+// connectionsPerClient is the limit for one client in the tests.
+const connectionsPerClient = 10
+
 var testLogin = users.Login{UserID: 7, AppPasswordID: 9}
 
 // fakeAccounts knows one user.
@@ -42,6 +46,12 @@ type fakeAccounts struct {
 	down    error
 	revoked bool
 	checks  int
+	// locked refuses every login when it is set. repeated is the password that
+	// was wrong a moment ago.
+	locked   *users.LockedError
+	repeated string
+	// clients has the client of each login.
+	clients []netip.Prefix
 }
 
 func (f *fakeAccounts) set(change func(*fakeAccounts)) {
@@ -50,14 +60,20 @@ func (f *fakeAccounts) set(change func(*fakeAccounts)) {
 	change(f)
 }
 
-func (f *fakeAccounts) Authenticate(ctx context.Context, address, password string) (users.Login, error) {
+func (f *fakeAccounts) Authenticate(ctx context.Context, client netip.Prefix, address, password string) (users.Login, error) {
 	f.mutex.Lock()
 	defer f.mutex.Unlock()
 	if _, limited := ctx.Deadline(); !limited {
 		return users.Login{}, errors.New("no time limit")
 	}
-	if f.down != nil {
+	f.clients = append(f.clients, client)
+	switch {
+	case f.down != nil:
 		return users.Login{}, f.down
+	case f.locked != nil:
+		return users.Login{}, f.locked
+	case f.repeated != "" && password == f.repeated:
+		return users.Login{}, users.ErrRepeatedLogin
 	}
 	if address != testAddress || password != testPassword {
 		return users.Login{}, users.ErrBadLogin
@@ -221,6 +237,10 @@ func (b *syncBuffer) String() string {
 	return b.buffer.String()
 }
 
+func newTestLogger(logs *syncBuffer) *slog.Logger {
+	return slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+}
+
 // writeCertificate stores a new certificate with this serial number.
 func writeCertificate(t *testing.T, certFile, keyFile string, serial int64) {
 	t.Helper()
@@ -279,12 +299,12 @@ func startWith(t *testing.T, services Services, listener net.Listener, connectio
 	certFile, keyFile := filepath.Join(dir, "cert.pem"), filepath.Join(dir, "key.pem")
 	writeCertificate(t, certFile, keyFile, 1)
 	running := &testServer{logs: &syncBuffer{}, served: make(chan error, 1)}
-	logger := slog.New(slog.NewJSONHandler(running.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	server, err := NewServer(certFile, keyFile, services, logger)
+	logger := newTestLogger(running.logs)
+	server, err := NewServer(Options{TLSCertFile: certFile, TLSKeyFile: keyFile}, services, logger)
 	if err != nil {
 		t.Fatalf("NewServer() error = %v", err)
 	}
-	server.slots = make(chan struct{}, connections)
+	server.connections = newConnections(connections, connectionsPerClient)
 	ctx, stop := context.WithCancel(t.Context())
 	running.stop = stop
 	t.Cleanup(stop)

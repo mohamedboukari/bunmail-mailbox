@@ -36,6 +36,8 @@ func TestLogin(t *testing.T) {
 	if got := codeOf(t, client.Login("bob@example.com", testPassword).Wait()); got != imap.ResponseCodeAuthenticationFailed {
 		t.Errorf("unknown user: code %q", got)
 	}
+	client.Close()
+	client = dial(t, address)
 	if got := codeOf(t, client.Login(strings.Repeat("x", 300)+"@example.com", testPassword).Wait()); got != imap.ResponseCodeAuthenticationFailed {
 		t.Errorf("address that is too long: code %q", got)
 	}
@@ -279,7 +281,7 @@ func TestServeGoesOnAfterAFailedAccept(t *testing.T) {
 func TestNewServerNeedsACertificate(t *testing.T) {
 	t.Parallel()
 
-	if _, err := NewServer("/does/not/exist.pem", "/does/not/exist.key", Services{}, nil); err == nil {
+	if _, err := NewServer(Options{TLSCertFile: "/does/not/exist.pem", TLSKeyFile: "/does/not/exist.key"}, Services{}, nil); err == nil {
 		t.Error("NewServer() accepted files that do not exist")
 	}
 }

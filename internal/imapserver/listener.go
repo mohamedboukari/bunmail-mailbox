@@ -18,21 +18,20 @@ const (
 	// acceptRetryWait is the pause after a connection could not be accepted,
 	// for example because the process has too many files open.
 	acceptRetryWait = time.Second
-	// warningInterval keeps a flood of connections from flooding the log.
-	warningInterval = time.Minute
 )
 
 // listener hands the library connections that are already encrypted.
 //
-// Every connection holds a slot from the moment it is accepted. The slot is
-// given back here when the encryption fails, and by the session otherwise.
+// Every connection counts from the moment it is accepted. It is taken off the
+// count here when the encryption fails, and by the session otherwise.
 type listener struct {
 	net.Listener
-	tls    *tls.Config
-	slots  chan struct{}
-	ready  chan net.Conn
-	stop   <-chan struct{}
-	logger *slog.Logger
+	tls         *tls.Config
+	connections *connections
+	ready       chan net.Conn
+	stop        <-chan struct{}
+	logger      *slog.Logger
+	warner      *warner
 }
 
 // Accept returns the next encrypted connection, and net.ErrClosed after the
@@ -48,33 +47,25 @@ func (l *listener) Accept() (net.Conn, error) {
 
 // run accepts connections until the listener is closed. It returns why.
 func (l *listener) run(ctx context.Context) error {
-	var lastWarning time.Time
-	warn := func(msg string, args ...any) {
-		if time.Since(lastWarning) >= warningInterval {
-			lastWarning = time.Now()
-			l.logger.WarnContext(ctx, msg, args...)
-		}
-	}
 	for {
 		conn, err := l.Listener.Accept()
 		if errors.Is(err, net.ErrClosed) {
 			return fmt.Errorf("accept connections: %w", err)
 		}
 		if err != nil {
-			warn("imap connection not accepted", "error", err)
+			l.warner.warn(ctx, l.logger, "imap connection not accepted", "error", err)
 			select {
 			case <-time.After(acceptRetryWait):
 			case <-ctx.Done():
 			}
 			continue
 		}
-		select {
-		case l.slots <- struct{}{}:
-			go l.encrypt(ctx, conn)
-		default:
+		if err := l.connections.add(clientOf(conn)); err != nil {
 			_ = conn.Close() // Nothing was written that could be lost.
-			warn("imap connection refused, too many are open", "limit", cap(l.slots), "remote", conn.RemoteAddr().String())
+			l.warner.warn(ctx, l.logger, "imap connection refused, "+err.Error(), "remote", conn.RemoteAddr().String())
+			continue
 		}
+		go l.encrypt(ctx, conn)
 	}
 }
 
@@ -92,9 +83,9 @@ func (l *listener) encrypt(ctx context.Context, conn net.Conn) {
 		}
 	}
 	_ = conn.Close() // The handshake may have closed it already.
-	<-l.slots
+	l.connections.remove(clientOf(conn))
 	// A port check connects and leaves, and a stop is no failure.
 	if err != nil && ctx.Err() == nil && !errors.Is(err, io.EOF) {
-		l.logger.WarnContext(ctx, "imap client did not start encryption", "remote", conn.RemoteAddr().String(), "error", err)
+		l.warner.warn(ctx, l.logger, "imap client did not start encryption", "remote", conn.RemoteAddr().String(), "error", err)
 	}
 }

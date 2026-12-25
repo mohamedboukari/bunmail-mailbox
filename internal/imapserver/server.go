@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/netip"
 	"time"
 
 	"github.com/emersion/go-imap/v2"
@@ -30,9 +31,10 @@ const (
 
 // Accounts is what the server needs from the users service.
 type Accounts interface {
-	// Authenticate returns users.ErrBadLogin for a login that is refused, and
-	// any other error when it could not be checked.
-	Authenticate(ctx context.Context, address, password string) (users.Login, error)
+	// Authenticate returns users.ErrBadLogin for a login that is wrong, a
+	// *users.LockedError for a client with too many wrong ones, and any other
+	// error when it could not be checked.
+	Authenticate(ctx context.Context, client netip.Prefix, address, password string) (users.Login, error)
 	// LoginActive reports whether a login would still be accepted.
 	LoginActive(ctx context.Context, login users.Login) (bool, error)
 }
@@ -72,27 +74,37 @@ type Services struct {
 	Messages Messages
 }
 
-// Server is the IMAP server.
-type Server struct {
-	services Services
-	tls      *tls.Config
-	// slots holds one item for each open connection.
-	slots  chan struct{}
-	logger *slog.Logger
+// Options are the settings of the server.
+type Options struct {
+	// TLSCertFile and TLSKeyFile are PEM files.
+	TLSCertFile, TLSKeyFile string
+	// MaxConnectionsPerIP is how many connections a client may have open.
+	MaxConnectionsPerIP int
 }
 
-// NewServer returns a Server with the certificate in the two PEM files. It
-// fails when they cannot be used, because there is no unencrypted IMAP.
-func NewServer(certFile, keyFile string, services Services, logger *slog.Logger) (*Server, error) {
-	certificate, err := loadCertificate(certFile, keyFile, logger)
+// Server is the IMAP server.
+type Server struct {
+	services    Services
+	tls         *tls.Config
+	connections *connections
+	logger      *slog.Logger
+	// warner is for what a client can cause again and again.
+	warner *warner
+}
+
+// NewServer returns a Server. It fails when the certificate cannot be used,
+// because there is no unencrypted IMAP.
+func NewServer(options Options, services Services, logger *slog.Logger) (*Server, error) {
+	certificate, err := loadCertificate(options.TLSCertFile, options.TLSKeyFile, logger)
 	if err != nil {
 		return nil, err
 	}
 	return &Server{
-		services: services,
-		tls:      &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: certificate.get},
-		slots:    make(chan struct{}, maxConnections),
-		logger:   logger,
+		services:    services,
+		tls:         &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: certificate.get},
+		connections: newConnections(maxConnections, options.MaxConnectionsPerIP),
+		logger:      logger,
+		warner:      newWarner(),
 	}, nil
 }
 
@@ -104,12 +116,13 @@ func (s *Server) Serve(ctx context.Context, plain net.Listener) error {
 	defer context.AfterFunc(serving, func() { _ = plain.Close() })()
 
 	encrypted := &listener{
-		Listener: plain,
-		tls:      s.tls,
-		slots:    s.slots,
-		ready:    make(chan net.Conn),
-		stop:     serving.Done(),
-		logger:   s.logger,
+		Listener:    plain,
+		tls:         s.tls,
+		connections: s.connections,
+		ready:       make(chan net.Conn),
+		stop:        serving.Done(),
+		logger:      s.logger,
+		warner:      s.warner,
 	}
 	go func() { stop(encrypted.run(serving)) }()
 
@@ -127,8 +140,8 @@ func (s *Server) Serve(ctx context.Context, plain net.Listener) error {
 	// It returns after a stop, whose reason this does not replace.
 	stop(library.Serve(encrypted))
 
-	if !s.drain() {
-		s.logger.WarnContext(ctx, "imap sessions did not end in time", "open", len(s.slots))
+	if !s.connections.drain() {
+		s.logger.WarnContext(ctx, "imap sessions did not end in time", "open", s.connections.count())
 	}
 	// Closes whatever is left.
 	_ = library.Close()
@@ -136,17 +149,4 @@ func (s *Server) Serve(ctx context.Context, plain net.Listener) error {
 		return nil
 	}
 	return context.Cause(serving)
-}
-
-// drain waits until every connection has given its slot back.
-func (s *Server) drain() bool {
-	timeout := time.After(drainTimeout)
-	for range cap(s.slots) {
-		select {
-		case s.slots <- struct{}{}:
-		case <-timeout:
-			return false
-		}
-	}
-	return true
 }

@@ -1,0 +1,5 @@
+kind: Security
+body: 'Protect the IMAP login: 10 different wrong logins within 15 minutes lock an IPv4 address or an IPv6 /64 network for 15 minutes, a connection ends after 3 wrong logins, and one client may have 50 connections open (`IMAP_MAX_CONNECTIONS_PER_IP`).'
+time: 2026-12-25T17:26:53.725592+01:00
+custom:
+    Issue: "13"

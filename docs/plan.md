@@ -111,7 +111,7 @@ Every phase is tested against Apple Mail (macOS, iOS), Outlook (Windows, macOS, 
 ## 8. Security
 
 - TLS only: IMAP on **993** (implicit TLS), with the same certificate as the mail host. The reverse proxy in front of BunMail only does HTTP, so it cannot terminate IMAP: the mailbox app reads the certificate and key files itself and reloads them when they are renewed, without a restart.
-- Passwords hashed with argon2id; app passwords per device; lockout after repeated failed logins per IP and per account.
+- Passwords hashed with argon2id; app passwords per device; a client (IP address) is locked for 15 minutes after 10 different wrong logins. Accounts are never locked, because anybody could then lock their owner out.
 - The webhook endpoint verifies BunMail's HMAC signature and timestamp, and only accepts calls from BunMail.
 - The BunMail admin key used by the mailbox app is stored as a secret, never in code or logs. It can read all inbound mail and create keys, which is more than the app needs; that is accepted for now and recorded as a residual risk in [THREAT_MODEL.md](../THREAT_MODEL.md). A narrower key type can come later in BunMail.
 - No logging of message content, subjects or passwords; addresses redacted.
@@ -121,7 +121,7 @@ Every phase is tested against Apple Mail (macOS, iOS), Outlook (Windows, macOS, 
 ## 9. Deployment
 
 - Runs as a Docker container next to BunMail, with its own Postgres database (or a separate schema), a volume for the blob store, and an rspamd container for the spam check.
-- Publish and open port **993**, once the lockout after failed logins is in place.
+- Publish and open port **993**, on IPv4 only unless the Docker network has IPv6: Docker otherwise hides the addresses of IPv6 clients, and the lockout needs them.
 - In BunMail: create an admin key for the mailbox app, and a webhook on `email.received` pointing to the mailbox app's internal URL. BunMail refuses webhook URLs on private addresses by default, so the mailbox app's host has to be listed in its `WEBHOOK_TRUSTED_INTERNAL_HOSTS`; the port stays unpublished.
 - Users add the account in their mail app:
 

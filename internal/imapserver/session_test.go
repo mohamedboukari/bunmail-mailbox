@@ -3,13 +3,18 @@ package imapserver
 import (
 	"bufio"
 	"crypto/tls"
+	"encoding/base64"
 	"errors"
 	"io"
 	"net"
+	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/mohamedboukari/bunmail-mailbox/internal/users"
 )
 
 // pipeListener accepts connections in memory, which the fake clock of synctest
@@ -39,9 +44,20 @@ func (l *pipeListener) Close() error {
 
 func (*pipeListener) Addr() net.Addr { return &net.TCPAddr{} }
 
-func (l *pipeListener) dial() net.Conn {
+// remoteConn is a connection from an address of our choice.
+type remoteConn struct {
+	net.Conn
+	remote net.Addr
+}
+
+func (c remoteConn) RemoteAddr() net.Addr { return c.remote }
+
+func (l *pipeListener) dial() net.Conn { return l.dialFrom("192.0.2.1") }
+
+func (l *pipeListener) dialFrom(address string) net.Conn {
 	client, server := net.Pipe()
-	l.conns <- server
+	remote := net.TCPAddrFromAddrPort(netip.AddrPortFrom(netip.MustParseAddr(address), 50000))
+	l.conns <- remoteConn{Conn: server, remote: remote}
 	return client
 }
 
@@ -54,7 +70,13 @@ type textClient struct {
 // dialText connects a client and reads the greeting.
 func dialText(t *testing.T, listener *pipeListener) *textClient {
 	t.Helper()
-	client := &textClient{conn: tls.Client(listener.dial(), testTLS), lines: make(chan string, 100)}
+	return readText(t, listener.dial())
+}
+
+// readText encrypts a connection and reads the greeting.
+func readText(t *testing.T, conn net.Conn) *textClient {
+	t.Helper()
+	client := &textClient{conn: tls.Client(conn, testTLS), lines: make(chan string, 100)}
 	go func() {
 		defer close(client.lines)
 		for lines := bufio.NewScanner(client.conn); lines.Scan(); {
@@ -133,6 +155,162 @@ func TestClientThatDoesNotLogIn(t *testing.T) {
 			t.Errorf("LOGIN = %q", answer)
 		}
 		client.wantGoodbye(t, "Too slow to log in", loginTimeout-40*time.Second)
+		server.stopped(t)
+	})
+}
+
+// The answer to the last login comes before the goodbye, and no login is
+// checked in between.
+func TestTooManyWrongLogins(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		listener := newPipeListener()
+		server := start(t, listener, 1)
+		client := dialText(t, listener)
+		for range maxWrongLogins {
+			if answer := client.send("a LOGIN " + testAddress + " wrong"); !strings.HasPrefix(answer, "a NO [AUTHENTICATIONFAILED]") {
+				t.Errorf("LOGIN = %q", answer)
+			}
+		}
+		if answer := client.send("b LOGIN " + testAddress + " " + testPassword); !strings.HasPrefix(answer, "b NO [AUTHENTICATIONFAILED]") {
+			t.Errorf("right LOGIN after too many wrong ones = %q", answer)
+		}
+		client.wantGoodbye(t, "Too many failed logins", hangUpDelay)
+		synctest.Wait()
+		server.accounts.set(func(f *fakeAccounts) {
+			if want := slices.Repeat([]netip.Prefix{netip.MustParsePrefix("192.0.2.1/32")}, maxWrongLogins); !slices.Equal(f.clients, want) {
+				t.Errorf("logins checked for %v, want %v", f.clients, want)
+			}
+		})
+		if got := strings.Count(server.logs.String(), `"msg":"imap login refused","remote":"192.0.2.1:50000","address":"a***@example.com"`); got != maxWrongLogins {
+			t.Errorf("%d refused logins in the log: %s", got, server.logs.String())
+		}
+
+		// Its place is free again, and the count starts over.
+		next := dialText(t, listener)
+		if answer := next.send("a LOGIN " + testAddress + " " + testPassword); !strings.HasPrefix(answer, "a OK") {
+			t.Errorf("LOGIN = %q", answer)
+		}
+		server.stopped(t)
+	})
+}
+
+func TestStopDuringTheHangUp(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		listener := newPipeListener()
+		server := start(t, listener, 1)
+		client := dialText(t, listener)
+		for range maxWrongLogins {
+			client.send("a LOGIN " + testAddress + " wrong")
+		}
+		server.stop()
+		client.wantGoodbye(t, "The server is stopping, please reconnect", 0)
+		server.stopped(t)
+	})
+}
+
+func TestLockedClient(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		listener := newPipeListener()
+		server := start(t, listener, 5)
+		until := time.Now().Add(15 * time.Minute)
+		refused := func(command string) {
+			t.Helper()
+			client := dialText(t, listener)
+			if answer := client.send("a " + command); !strings.HasPrefix(answer, "a NO [UNAVAILABLE] ") || !strings.Contains(answer, "try again later") {
+				t.Errorf("answer = %q", answer)
+			}
+			client.wantGoodbye(t, "Too many failed logins", hangUpDelay)
+			synctest.Wait()
+		}
+		logged := func(want ...string) {
+			t.Helper()
+			logs := server.logs.String()
+			for line := range strings.Lines(logs) {
+				if !strings.Contains(line, `"level":"WARN"`) {
+					continue
+				}
+				if len(want) == 0 || !strings.Contains(line, want[0]) || !strings.Contains(line, `"remote":"192.0.2.1:50000"`) ||
+					!strings.Contains(line, `"address":"a***@example.com"`) || !strings.Contains(line, `"until":"`+until.Format(time.RFC3339Nano)) {
+					t.Fatalf("warning %s, want %q", line, want)
+				}
+				want = want[1:]
+			}
+			if len(want) > 0 {
+				t.Errorf("the log misses %q: %s", want, logs)
+			}
+		}
+
+		right := "LOGIN " + testAddress + " " + testPassword
+		const started, locked = `"msg":"imap client locked after too many wrong logins"`, `"msg":"imap login refused, the client is locked"`
+		server.accounts.set(func(f *fakeAccounts) { f.locked = &users.LockedError{Until: until, Started: true} })
+		refused(right)
+		logged(started)
+
+		// One warning a minute is enough for those that go on.
+		server.accounts.set(func(f *fakeAccounts) { f.locked = &users.LockedError{Until: until} })
+		for range 3 {
+			refused(right)
+		}
+		refused("AUTHENTICATE PLAIN " + base64.StdEncoding.EncodeToString([]byte("\x00"+testAddress+"\x00"+testPassword)))
+		logged(started, locked)
+		time.Sleep(warningInterval)
+		refused(right)
+		logged(started, locked, locked)
+		if logs := server.logs.String(); strings.Count(logs, `"left_out":3`) != 1 || strings.Count(logs, `"client":"192.0.2.1/32"`) != 1 {
+			t.Errorf("log = %s", logs)
+		}
+		server.stopped(t)
+	})
+}
+
+// A device with a revoked password tries it for days.
+func TestRepeatedLoginIsLoggedOnce(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		listener := newPipeListener()
+		server := start(t, listener, 1)
+		server.accounts.set(func(f *fakeAccounts) { f.repeated = "revoked" })
+		client := dialText(t, listener)
+		for range maxWrongLogins {
+			if answer := client.send("a LOGIN " + testAddress + " revoked"); !strings.HasPrefix(answer, "a NO [AUTHENTICATIONFAILED]") {
+				t.Errorf("LOGIN = %q", answer)
+			}
+		}
+		client.wantGoodbye(t, "Too many failed logins", hangUpDelay)
+		if logs := server.logs.String(); strings.Count(logs, `"level":"WARN"`) != 1 || !strings.Contains(logs, `"msg":"imap login refused again, nothing changed","remote":"192.0.2.1:50000","address":"a***@example.com"`) {
+			t.Errorf("log = %s", logs)
+		}
+		server.stopped(t)
+	})
+}
+
+// The library limits a line to 50 KiB, and an address or a password that is
+// announced with its size to 4 KiB.
+func TestHugeCommands(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		listener := newPipeListener()
+		server := start(t, listener, 3)
+		for name, command := range map[string]string{
+			"line":     "a LOGIN " + testAddress + " " + strings.Repeat("x", 60<<10),
+			"password": "a LOGIN " + testAddress + " {5000}",
+			"address":  "a LOGIN {99999999999}",
+		} {
+			client := dialText(t, listener)
+			if answer := client.send(command); !strings.HasPrefix(answer, "a BAD Command line too long") && !strings.HasPrefix(answer, "a NO [TOOBIG] ") {
+				t.Errorf("%s: answer = %.100q", name, answer)
+			}
+			client.conn.Close()
+		}
+		synctest.Wait()
+		server.accounts.set(func(f *fakeAccounts) {
+			if len(f.clients) != 0 {
+				t.Errorf("%d logins were checked", len(f.clients))
+			}
+		})
 		server.stopped(t)
 	})
 }

@@ -11,13 +11,13 @@ How bunmail-mailbox is built and how it fits next to BunMail. The full design ra
 | Entry point | `cmd/mailboxd` | Loads config, wires the packages, handles graceful shutdown |
 | Config | `internal/config` | Reads and validates the environment; refuses to boot on a bad value |
 | IMAP server | `internal/imapserver` | Thin adapter over `go-imap/v2`'s `imapserver`: protocol in, service calls out. No SQL, no business logic |
-| Users | `internal/users` | Accounts, app passwords (argon2id), login check, per-user BunMail sending keys (planned, #14) |
+| Users | `internal/users` | Accounts, app passwords (argon2id), login check and lockout, per-user BunMail sending keys (planned, #14) |
 | Mailboxes | `internal/mailboxes` | Folders, SPECIAL-USE, UIDVALIDITY, UID allocation, flags |
 | Messages | `internal/messages` | Metadata, de-duplication, and the blob store: raw RFC 822 bytes on disk named by sha256 (stored byte for byte, shared by every copy) |
 | Message parser | `internal/rfc822` | Finds the header, the parts and the envelope of a raw message. Knows nothing about IMAP or storage |
 | Ingest | `internal/ingest` | BunMail `email.received` webhook and catch-up poll: verify HMAC, fetch raw, spam check (rspamd), store per envelope recipient |
 | BunMail client | `internal/bunmail` | The only code that calls BunMail's API: reads a received message, creates, lists and revokes the per-user sending keys. Used by `ingest` and `users` |
-| Middleware | `internal/middleware` | Login throttling, request and session context |
+| Middleware | `internal/middleware` | Request and session context |
 | Database | `internal/db`, `migrations/` | PostgreSQL pool (`pgx` v5), migration runner, SQL migrations embedded in the binary |
 | Helpers | `internal/logx` | Address redaction, log context |
 
@@ -95,8 +95,9 @@ A refused request gets a bare status code. The reason is logged at `warn` with t
 Mail apps connect to port 993 (implicit TLS), log in with the address and an app password, and use IMAP commands that `imapserver` maps to service calls. Every query is scoped to the authenticated user.
 
 - **Encrypted from the first byte.** There is no unencrypted port and no STARTTLS, and TLS is 1.2 or later. The service refuses to start without a usable certificate. A new connection looks at the certificate files, at most once a minute, and loads them when they changed; a pair that cannot be used is logged as an error and the previous one stays.
-- **Limits:** 1,000 connections at once, 10 seconds to start encryption, 1 minute to log in, 30 seconds of work for one command, and the library's own limits on silence and on the length of a command. Limits per IP address and the lockout are planned (#13).
+- **Limits:** 1,000 connections at once, 10 seconds to start encryption, 1 minute to log in, 30 seconds of work for one command, and the library's own limits on silence and on the length of a command. One client may have 50 connections open (`IMAP_MAX_CONNECTIONS_PER_IP`), and a connection ends after 3 wrong logins. A client is an IPv4 address or an IPv6 /64 network.
 - **A session ends with its login.** Once a minute an open session checks that its user is active and its app password is not revoked. When the database cannot be asked, the session goes on.
+- **Warnings that anybody on the internet can cause** (refused connections, failed encryption, logins from a locked client) are logged once a minute for each kind, with how many were left out.
 - **A login that could not be checked** is answered with `UNAVAILABLE`, not with "wrong password", so a mail app does not ask for a new one.
 - **Folders:** `LIST`, `LSUB`, `STATUS`, `SELECT` and `EXAMINE`, with `/` between levels. The role of a folder (`\Sent`, `\Trash`, ...) is always listed, because many mail apps never ask for it. Every folder counts as subscribed, and hiding one is refused. `EXAMINE` opens a folder read-only; the library does not enforce that, so the session remembers it and each command that writes has to check it.
 - **A folder of another user does not exist:** the lookup takes the user of the login, and the answer is the same as for a name nobody has.
@@ -127,7 +128,12 @@ Mail apps connect to port 993 (implicit TLS), log in with the address and an app
 - **An app password** has 20 characters in groups of 4 and is made by the service, one per device. It is shown once. Capitals, missing dashes and the letters o, i and l for 0 and 1 are accepted when it is typed.
 - **The first group is a label, not a secret.** It is stored as it is and finds the one row to check, so a login costs one hash however many devices a user has. The other 16 characters are 80 random bits, stored as an argon2id hash (19 MiB, 2 passes, 1 thread) that carries its own costs, so they can be raised later.
 - **A refused login says nothing.** An unknown address, a wrong or revoked password and a disabled user get the same error after the same query and one hash. A database that is down is another error, so a mail app does not ask for a new password.
-- **At most 4 hashes run at once** (76 MiB); other logins wait. The lockout after failed logins is planned (#13).
+- **At most 4 hashes run at once** (76 MiB); other logins wait. Give the container at least 128 MB, and when it has a memory limit set `GOMEMLIMIT` to about 80% of it (`100MiB` for 128 MB). Go does not see the limit by itself, and many logins at once then use all of it.
+- **Lockout:** 10 different wrong logins from one client within 15 minutes lock that client for 15 minutes (`internal/users/throttle.go`). Until then every login from it is refused before any work, a right one too, with `UNAVAILABLE` and not "wrong password". Results of checks that were still running are not told either. Sessions that are already open go on.
+- **The client is locked, never the account.** Otherwise anybody who knows an address could lock its owner out.
+- **The same wrong login counts once** and is refused without a new check for 5 minutes, so a phone that keeps trying a revoked password does not lock the laptop next to it. For the same reason a login that was refused may take up to 5 minutes to work after the user is enabled again.
+- **The counts are in memory**, for at most 10,000 clients. A restart clears them, which is also how an operator unlocks a client early.
+- **The service must see the address of the client.** Behind a TCP proxy all clients share one address, and one of them can lock out all. Docker keeps the address on a published IPv4 port, but IPv6 connections can go through its own proxy and then all look the same: publish the port on IPv4 only (`0.0.0.0:993:993`) and give the mail host no AAAA record, unless the Docker network has IPv6 too.
 - **Disabling** a user stops logins and keeps their mail and app passwords. **Deleting** one removes both for good; the files of the messages stay in the blob store until the sweep (#40).
 
 ### Sending
@@ -141,14 +147,14 @@ cmd/mailboxd/                   main.go (start, stop), serve.go (wiring), admin.
 internal/
   config/      config.go, env.go, imap.go, bunmail.go, database.go
   db/          db.go (pool), migrate.go
-  users/       service.go, store.go, password.go (argon2id), types.go
+  users/       service.go, store.go, password.go (argon2id), throttle.go (lockout), types.go
   mailboxes/   service.go, store.go, types.go
   messages/    service.go, flags.go (rules for flags), expunge.go, copy.go, store.go, blobs.go (raw bytes on disk), types.go
   rfc822/      parse.go (parts), header.go, value.go, envelope.go (raw message -> where its parts are)
   ingest/      handler.go, service.go, catchup.go, store.go
   bunmail/     client.go, inbound.go, sending_keys.go, shorten.go, types.go
-  imapserver/  server.go, listener.go (limits, TLS), certificate.go (reload), session.go, folders.go, fetch.go, content.go (parts of a message), flags.go, expunge.go, append.go, copy.go, search.go, unavailable.go, logger.go
-  middleware/  throttle.go, context.go
+  imapserver/  server.go, listener.go (TLS), connections.go (limits), warner.go, certificate.go (reload), session.go, folders.go, fetch.go, content.go (parts of a message), flags.go, expunge.go, append.go, copy.go, search.go, unavailable.go, logger.go
+  middleware/  context.go
   logx/        redact.go, context.go
 migrations/                     SQL migrations (NNNN_name.sql) and migrations.go, which embeds them
 docs/                           plan, decisions (docs/decisions/) and module docs

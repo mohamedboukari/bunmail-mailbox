@@ -6,8 +6,11 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net/netip"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -159,7 +162,7 @@ func TestListDisableEnableDelete(t *testing.T) {
 	if passwords, folders := count(t, pool, "app_passwords"), count(t, pool, "mailboxes"); passwords != 1 || folders != 6 {
 		t.Errorf("%d app passwords and %d folders left, want only bob's", passwords, folders)
 	}
-	if _, err := service.Authenticate(t.Context(), bob, bobsPassword); err != nil {
+	if _, err := service.Authenticate(t.Context(), office, bob, bobsPassword); err != nil {
 		t.Errorf("bob's login error = %v", err)
 	}
 
@@ -208,10 +211,10 @@ func TestAppPasswords(t *testing.T) {
 	if err := service.RevokeAppPassword(t.Context(), alice, "phone"); !errors.Is(err, ErrNoAppPassword) {
 		t.Errorf("RevokeAppPassword() twice error = %v, want ErrNoAppPassword", err)
 	}
-	if _, err := service.Authenticate(t.Context(), alice, first); !errors.Is(err, ErrBadLogin) {
+	if _, err := service.Authenticate(t.Context(), office, alice, first); !errors.Is(err, ErrBadLogin) {
 		t.Errorf("login with a revoked password error = %v, want ErrBadLogin", err)
 	}
-	if _, err := service.Authenticate(t.Context(), alice, second); err != nil {
+	if _, err := service.Authenticate(t.Context(), office, alice, second); err != nil {
 		t.Errorf("login with the other password error = %v", err)
 	}
 	// The name is free again.
@@ -300,8 +303,9 @@ func TestAuthenticate(t *testing.T) {
 		{"address that breaks the query", "a\x00' OR 1=1 --", password, false},
 		{"password that is not text", alice, "\xff\x00", false},
 	}
-	for _, tt := range tests {
+	for i, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			client := netip.PrefixFrom(netip.AddrFrom4([4]byte{198, 51, 100, byte(i)}), 32)
 			// Every login does the same work, or its time tells what was wrong.
 			var hashes int
 			counting := *service
@@ -312,7 +316,7 @@ func TestAuthenticate(t *testing.T) {
 				}
 				return argon2.IDKey(password, salt, passes, memoryKiB, threads, length)
 			})
-			login, err := counting.Authenticate(t.Context(), tt.address, tt.password)
+			login, err := counting.Authenticate(t.Context(), client, tt.address, tt.password)
 			if hashes != 1 {
 				t.Errorf("%d hashes, want 1", hashes)
 			}
@@ -330,8 +334,67 @@ func TestAuthenticate(t *testing.T) {
 	if err := service.Enable(t.Context(), carol); err != nil {
 		t.Fatalf("Enable() error = %v", err)
 	}
-	if _, err := service.Authenticate(t.Context(), carol, carols); err != nil {
+	if _, err := service.Authenticate(t.Context(), office, carol, carols); err != nil {
 		t.Errorf("login after Enable() error = %v", err)
+	}
+}
+
+func TestAuthenticateLocksAClient(t *testing.T) {
+	t.Parallel()
+
+	service, _ := newTestService(t)
+	password := addUser(t, service, alice)
+	var hashes atomic.Int32
+	derive := service.hasher.derive
+	service.hasher = newHasher(func(password, salt []byte, passes, memoryKiB uint32, threads uint8, length uint32) []byte {
+		hashes.Add(1)
+		return derive(password, salt, passes, memoryKiB, threads, length)
+	})
+
+	// The same wrong login needs one hash, however often it comes.
+	for i := range 20 {
+		if _, err := service.Authenticate(t.Context(), office, alice, "revoked"); !errors.Is(err, ErrBadLogin) || errors.Is(err, ErrRepeatedLogin) != (i > 0) {
+			t.Fatalf("login %d error = %v", i+1, err)
+		}
+	}
+	if got := hashes.Load(); got != 1 {
+		t.Errorf("%d hashes for the same login, want 1", got)
+	}
+
+	// Many at the same moment, for different users, lock the client once.
+	var guesses sync.WaitGroup
+	var wrong, started atomic.Int32
+	for i := range 40 {
+		guesses.Go(func() {
+			_, err := service.Authenticate(t.Context(), office, fmt.Sprintf("user%d@example.com", i), password)
+			if locked, ok := errors.AsType[*LockedError](err); ok {
+				if locked.Started {
+					started.Add(1)
+				}
+			} else if errors.Is(err, ErrBadLogin) {
+				wrong.Add(1)
+			} else {
+				t.Errorf("Authenticate() error = %v", err)
+			}
+		})
+	}
+	guesses.Wait()
+	if wrong.Load() != maxWrongLogins-2 || started.Load() != 1 {
+		t.Errorf("%d wrong logins and %d locks, want %d and 1", wrong.Load(), started.Load(), maxWrongLogins-2)
+	}
+
+	before := hashes.Load()
+	if login, err := service.Authenticate(t.Context(), office, alice, password); login != (Login{}) {
+		t.Errorf("Authenticate() while locked = %+v, %v", login, err)
+	} else if _, ok := errors.AsType[*LockedError](err); !ok {
+		t.Errorf("Authenticate() while locked error = %v", err)
+	}
+	if hashes.Load() != before {
+		t.Error("a locked client made the service hash")
+	}
+	// The account is not locked, only the client.
+	if _, err := service.Authenticate(t.Context(), hotel, alice, password); err != nil {
+		t.Errorf("Authenticate() from another client error = %v", err)
 	}
 }
 
@@ -343,7 +406,7 @@ func TestLoginActive(t *testing.T) {
 	service, _ := newTestService(t)
 	logIn := func(address, password string) Login {
 		t.Helper()
-		login, err := service.Authenticate(t.Context(), address, password)
+		login, err := service.Authenticate(t.Context(), office, address, password)
 		if err != nil {
 			t.Fatalf("Authenticate(%s) error = %v", address, err)
 		}
@@ -390,8 +453,15 @@ func TestAuthenticateWithoutADatabase(t *testing.T) {
 	service, pool := newTestService(t)
 	password := addUser(t, service, alice)
 	pool.Close()
-	if _, err := service.Authenticate(t.Context(), alice, password); err == nil || errors.Is(err, ErrBadLogin) {
-		t.Errorf("Authenticate() error = %v, want another error than ErrBadLogin", err)
+	// It does not count as a wrong login either.
+	for range maxWrongLogins + 1 {
+		_, err := service.Authenticate(t.Context(), office, alice, password)
+		if _, locked := errors.AsType[*LockedError](err); err == nil || locked || errors.Is(err, ErrBadLogin) {
+			t.Errorf("Authenticate() error = %v, want that it was not checked", err)
+		}
+	}
+	if len(service.throttle.clients) != 0 {
+		t.Error("a login that was not checked was counted")
 	}
 }
 
@@ -407,7 +477,7 @@ func TestLastUsedIsPreciseToAMinute(t *testing.T) {
 		if _, err := pool.Exec(t.Context(), "UPDATE app_passwords SET last_used_at = now() - $1::text::interval", tt.before); err != nil {
 			t.Fatalf("set last use: %v", err)
 		}
-		if _, err := service.Authenticate(t.Context(), alice, password); err != nil {
+		if _, err := service.Authenticate(t.Context(), office, alice, password); err != nil {
 			t.Fatalf("Authenticate() error = %v", err)
 		}
 		list, err := service.AppPasswords(t.Context(), alice)
