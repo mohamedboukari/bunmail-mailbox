@@ -28,6 +28,13 @@ var (
 // The last is not allowed after FETCH, STORE and SEARCH: a client may have sent
 // the next command already, with numbers that would then mean other messages.
 func (s *session) Poll(w *goimap.UpdateWriter, allowExpunge bool) error {
+	s.mutex.Lock()
+	defer s.mutex.Unlock()
+	return s.look(w, allowExpunge)
+}
+
+// look does the work of Poll, also for Idle.
+func (s *session) look(w *goimap.UpdateWriter, allowExpunge bool) error {
 	if s.open == nil {
 		return nil
 	}
@@ -92,6 +99,8 @@ func (s *session) report(w *goimap.UpdateWriter, changes messages.Changes) error
 // that new mail does not wait for all of them. When one step fails, the ones
 // before it stay.
 func (s *session) Store(w *goimap.FetchWriter, set imap.NumSet, store *imap.StoreFlags, _ *imap.StoreOptions) error {
+	s.mutex.Lock()
+	defer s.mutex.Unlock()
 	if imap.IsSearchRes(set) {
 		return errNotAvailable
 	}

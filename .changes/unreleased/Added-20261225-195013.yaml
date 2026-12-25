@@ -1,0 +1,5 @@
+kind: Added
+body: 'Push: a mail app that waits with `IDLE` is told at once about new mail, changed flags and removed messages.'
+time: 2026-12-25T19:50:13.153705+01:00
+custom:
+    Issue: "12"

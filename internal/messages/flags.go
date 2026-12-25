@@ -74,7 +74,11 @@ func (s *Service) ChangeFlags(ctx context.Context, userID, mailboxID int64, uids
 		return FlagResult{}, err
 	}
 	change.Flags = flags
-	return s.store.changeFlags(ctx, userID, mailboxID, uids, change)
+	result, err := s.store.changeFlags(ctx, userID, mailboxID, uids, change)
+	if result.After != result.Before {
+		s.watchers.changed(userID)
+	}
+	return result, err
 }
 
 // Changes returns what happened in a folder of the user since it had this

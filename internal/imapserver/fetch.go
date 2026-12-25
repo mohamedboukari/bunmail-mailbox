@@ -34,6 +34,8 @@ var errDamaged = &imap.Error{
 
 // Fetch answers FETCH and UID FETCH.
 func (s *session) Fetch(w *goimap.FetchWriter, set imap.NumSet, options *imap.FetchOptions) error {
+	s.mutex.Lock()
+	defer s.mutex.Unlock()
 	if imap.IsSearchRes(set) || len(options.BinarySection)+len(options.BinarySectionSize) > 0 {
 		return errNotAvailable
 	}

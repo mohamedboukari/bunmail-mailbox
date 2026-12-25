@@ -22,13 +22,14 @@ type BlobStore interface {
 
 // Service stores messages and reads them back.
 type Service struct {
-	store *Store
-	blobs BlobStore
+	store    *Store
+	blobs    BlobStore
+	watchers *watchers
 }
 
 // NewService returns a Service on the given stores.
 func NewService(store *Store, blobs BlobStore) *Service {
-	return &Service{store: store, blobs: blobs}
+	return &Service{store: store, blobs: blobs, watchers: newWatchers()}
 }
 
 // NotIngested returns which of the users never received this BunMail message.
@@ -71,6 +72,7 @@ func (s *Service) Receive(ctx context.Context, inboundID string, receivedAt time
 		}
 		if added {
 			stored++
+			s.watchers.changed(userID)
 		}
 	}
 	return stored, errors.Join(errs...)
@@ -95,7 +97,11 @@ func (s *Service) Append(ctx context.Context, userID, mailboxID int64, upload *U
 	if err := s.store.addBlob(ctx, upload.Blob); err != nil {
 		return 0, fmt.Errorf("append message: %w", err)
 	}
-	return s.store.append(ctx, userID, mailboxID, upload.Blob.Digest, storable(upload.Flags), date)
+	uid, err = s.store.append(ctx, userID, mailboxID, upload.Blob.Digest, storable(upload.Flags), date)
+	if err == nil {
+		s.watchers.changed(userID)
+	}
+	return uid, err
 }
 
 // UIDs returns the UIDs in a folder of the user, in ascending order.

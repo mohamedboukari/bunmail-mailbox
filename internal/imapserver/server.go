@@ -65,6 +65,8 @@ type Messages interface {
 	Expunge(ctx context.Context, userID, mailboxID int64, uids []uint32) ([]uint32, error)
 	Copy(ctx context.Context, userID, source, target int64, uids []uint32) (messages.Copied, error)
 	Move(ctx context.Context, userID, source, target int64, uids []uint32) (messages.Copied, error)
+	// Watch gives a signal after messages of the user have changed.
+	Watch(userID int64) (changed <-chan struct{}, stop func())
 }
 
 // Services are the features the server gives access to.

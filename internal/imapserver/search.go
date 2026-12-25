@@ -20,6 +20,8 @@ var errNoTextSearch = &imap.Error{
 // Search answers SEARCH and UID SEARCH by number, flag, arrival date and size.
 // The search in text comes with #17.
 func (s *session) Search(kind goimap.NumKind, criteria *imap.SearchCriteria, options *imap.SearchOptions) (*imap.SearchData, error) {
+	s.mutex.Lock()
+	defer s.mutex.Unlock()
 	if options.ReturnSave {
 		return nil, errNotAvailable
 	}

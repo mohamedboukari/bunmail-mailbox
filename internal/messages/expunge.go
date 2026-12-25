@@ -13,5 +13,9 @@ func (s *Service) Deleted(ctx context.Context, userID, mailboxID int64) ([]uint3
 // have taken the flag away since the caller looked. The raw bytes stay in the
 // blob store, because other users can have the same message.
 func (s *Service) Expunge(ctx context.Context, userID, mailboxID int64, uids []uint32) ([]uint32, error) {
-	return s.store.expunge(ctx, userID, mailboxID, uids)
+	removed, err := s.store.expunge(ctx, userID, mailboxID, uids)
+	if len(removed) > 0 {
+		s.watchers.changed(userID)
+	}
+	return removed, err
 }
