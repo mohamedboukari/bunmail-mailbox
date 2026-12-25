@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -46,11 +47,18 @@ const takeUID = `
 	WHERE user_id = $1 AND name = 'INBOX'
 	RETURNING id, next_uid - 1, highest_modseq`
 
+// takeUIDIn does the same in any folder.
+const takeUIDIn = `
+	UPDATE mailboxes
+	SET next_uid = next_uid + 1, highest_modseq = highest_modseq + 1
+	WHERE user_id = $1 AND id = $2
+	RETURNING next_uid - 1, highest_modseq`
+
 // insertMessage copies the size from the blob, so the two cannot disagree. It
 // changes no row when the blob is unknown.
 const insertMessage = `
-	INSERT INTO messages (user_id, mailbox_id, uid, blob_id, bunmail_inbound_id, size, internal_date, modseq)
-	SELECT $1, $2, $3, sha256, $5, size, $6, $7 FROM message_blobs WHERE sha256 = $4`
+	INSERT INTO messages (user_id, mailbox_id, uid, blob_id, bunmail_inbound_id, size, internal_date, modseq, flags)
+	SELECT $1, $2, $3, sha256, $5, size, $6, $7, $8 FROM message_blobs WHERE sha256 = $4`
 
 // AddToInbox stores one received message in the user's INBOX, once. It
 // reports false when the user already received this message before, whether or
@@ -87,7 +95,7 @@ func (s *Store) AddToInbox(ctx context.Context, d *Delivery) (stored bool, err e
 		}
 
 		inserted, err := tx.Exec(ctx, insertMessage,
-			d.UserID, mailboxID, uid, d.Blob[:], d.InboundID, d.ReceivedAt, modseq)
+			d.UserID, mailboxID, uid, d.Blob[:], d.InboundID, d.ReceivedAt, modseq, []string{})
 		if err != nil {
 			return fmt.Errorf("insert message: %w", err)
 		}
@@ -101,6 +109,29 @@ func (s *Store) AddToInbox(ctx context.Context, d *Delivery) (stored bool, err e
 		return false, fmt.Errorf("add to inbox: %w", err)
 	}
 	return stored, nil
+}
+
+// append adds a message to a folder and returns its UID.
+func (s *Store) append(ctx context.Context, userID, mailboxID int64, blob [sha256.Size]byte, flags []string, date time.Time) (uid uint32, err error) {
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		var modseq int64
+		if err := tx.QueryRow(ctx, takeUIDIn, userID, mailboxID).Scan(&uid, &modseq); err != nil {
+			return fmt.Errorf("take uid: %w", err)
+		}
+		// It did not come from BunMail, so it has no inbound id.
+		inserted, err := tx.Exec(ctx, insertMessage, userID, mailboxID, uid, blob[:], nil, date, modseq, flags)
+		if err != nil {
+			return fmt.Errorf("insert message: %w", err)
+		}
+		if inserted.RowsAffected() == 0 {
+			return ErrNoBlob
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, fmt.Errorf("append message: %w", err)
+	}
+	return uid, nil
 }
 
 // notIngested returns the given users without a record of the message, in the
@@ -126,11 +157,11 @@ func (s *Store) notIngested(ctx context.Context, inboundID string, userIDs []int
 
 // addBlob records a blob that is already in the blob store. The digest names
 // the content, so a blob that is already known needs no change.
-func (s *Store) addBlob(ctx context.Context, digest [sha256.Size]byte, key string, size int64) error {
+func (s *Store) addBlob(ctx context.Context, blob Blob) error {
 	const insert = `
 		INSERT INTO message_blobs (sha256, size, storage_key) VALUES ($1, $2, $3)
 		ON CONFLICT (sha256) DO NOTHING`
-	if _, err := s.pool.Exec(ctx, insert, digest[:], size, key); err != nil {
+	if _, err := s.pool.Exec(ctx, insert, blob.Digest[:], blob.Size, blob.Key); err != nil {
 		return fmt.Errorf("record blob: %w", err)
 	}
 	return nil

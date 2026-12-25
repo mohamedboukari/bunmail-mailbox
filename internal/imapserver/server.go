@@ -6,6 +6,7 @@ package imapserver
 import (
 	"context"
 	"crypto/tls"
+	"io"
 	"log/slog"
 	"net"
 	"time"
@@ -50,6 +51,10 @@ type Messages interface {
 	Get(ctx context.Context, userID, mailboxID int64, uids []uint32) ([]messages.Message, error)
 	// Open returns messages.ErrDamaged when the bytes are not there any more.
 	Open(ctx context.Context, message *messages.Message) (messages.Raw, error)
+	// Save stores the bytes of a message as they arrive, and Append adds it to a
+	// folder.
+	Save(ctx context.Context, raw io.Reader) (messages.Blob, error)
+	Append(ctx context.Context, userID, mailboxID int64, upload *messages.Upload) (uid uint32, err error)
 	// ChangeFlags returns messages.ErrBadFlag or messages.ErrFlagLimit for flags
 	// that are not accepted.
 	ChangeFlags(ctx context.Context, userID, mailboxID int64, uids []uint32, change messages.FlagChange) (messages.FlagResult, error)

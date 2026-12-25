@@ -6,9 +6,11 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // Permissions of the blob store: private mail, readable by this service only.
@@ -35,7 +37,7 @@ func NewDiskBlobs(root string) (*DiskBlobs, error) {
 	if err := os.MkdirAll(filepath.Join(root, tempDir), blobDirMode); err != nil {
 		return nil, fmt.Errorf("create blob directory: %w", err)
 	}
-	probe, err := b.writeTemp([]byte("probe"))
+	probe, _, err := b.writeTemp(strings.NewReader("probe"))
 	if err != nil {
 		return nil, fmt.Errorf("blob directory is not writable: %w", err)
 	}
@@ -52,30 +54,48 @@ func blobKey(digest [sha256.Size]byte) string {
 	return name[:2] + "/" + name[2:]
 }
 
-// Put stores raw exactly as it is and returns its digest and key. When it
-// returns, the bytes are on disk and survive a crash. A blob that is already
-// there is left alone.
-func (b *DiskBlobs) Put(ctx context.Context, raw []byte) (digest [sha256.Size]byte, key string, err error) {
-	digest = sha256.Sum256(raw)
-	key = blobKey(digest)
+// Put stores the bytes of raw exactly as they come, without holding them all in
+// memory. When it returns, they are on disk and survive a crash. A blob that
+// is already there is left alone. Nothing is kept when raw ends with an error.
+func (b *DiskBlobs) Put(ctx context.Context, raw io.Reader) (Blob, error) {
 	if err := ctx.Err(); err != nil {
-		return digest, "", fmt.Errorf("store blob: %w", err)
+		return Blob{}, fmt.Errorf("store blob: %w", err)
 	}
+	// Only the whole message tells its name.
+	temp, blob, err := b.writeTemp(raw)
+	if err != nil {
+		return Blob{}, fmt.Errorf("store blob: %w", err)
+	}
+	if err := b.place(temp, blob); err != nil {
+		return Blob{}, fmt.Errorf("store blob: %w", err)
+	}
+	return blob, nil
+}
 
-	path := filepath.Join(b.root, filepath.FromSlash(key))
+// place moves a temporary file to where the blob belongs, or removes it when
+// the blob is there already. A crash at any point leaves the blob complete or
+// absent, never half written.
+func (b *DiskBlobs) place(temp string, blob Blob) error {
+	path := filepath.Join(b.root, filepath.FromSlash(blob.Key))
 	info, err := os.Stat(path)
 	switch {
-	case err == nil && info.Mode().IsRegular() && info.Size() == int64(len(raw)):
-		return digest, key, nil
+	case err == nil && info.Mode().IsRegular() && info.Size() == blob.Size:
+		return os.Remove(temp)
 	case err != nil && !errors.Is(err, fs.ErrNotExist):
-		return digest, "", fmt.Errorf("store blob: %w", err)
+		return errors.Join(err, os.Remove(temp))
 	}
-	// A file of another size is damaged. It is replaced below.
+	// A file of another size is damaged, and is replaced.
 
-	if err := b.write(path, raw); err != nil {
-		return digest, "", fmt.Errorf("store blob: %w", err)
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, blobDirMode); err != nil {
+		return errors.Join(err, os.Remove(temp))
 	}
-	return digest, key, nil
+	if err := os.Rename(temp, path); err != nil {
+		return errors.Join(err, os.Remove(temp))
+	}
+	// The new name, and the folder it may have created, are only safe once
+	// the directories that list them are flushed too.
+	return errors.Join(syncDir(dir), syncDir(b.root))
 }
 
 // Open returns the file of a blob and its length.
@@ -97,32 +117,12 @@ func (b *DiskBlobs) Open(ctx context.Context, key string) (raw Raw, size int64, 
 	return file, info.Size(), nil
 }
 
-// write puts the bytes in a temporary file, flushes them to disk and only then
-// moves the file to path. A crash at any point leaves path complete or absent,
-// never half written.
-func (b *DiskBlobs) write(path string, raw []byte) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, blobDirMode); err != nil {
-		return err
-	}
-	temp, err := b.writeTemp(raw)
-	if err != nil {
-		return err
-	}
-	if err := os.Rename(temp, path); err != nil {
-		return errors.Join(err, os.Remove(temp))
-	}
-	// The new name, and the folder it may have created, are only safe once
-	// the directories that list them are flushed too.
-	return errors.Join(syncDir(dir), syncDir(b.root))
-}
-
 // writeTemp writes and flushes a new temporary file and returns its path. It
 // leaves nothing behind when it fails.
-func (b *DiskBlobs) writeTemp(raw []byte) (path string, err error) {
+func (b *DiskBlobs) writeTemp(raw io.Reader) (path string, blob Blob, err error) {
 	file, err := os.CreateTemp(filepath.Join(b.root, tempDir), "blob-*")
 	if err != nil {
-		return "", err
+		return "", Blob{}, err
 	}
 	defer func() {
 		if err != nil {
@@ -130,11 +130,15 @@ func (b *DiskBlobs) writeTemp(raw []byte) (path string, err error) {
 		}
 	}()
 
-	_, writeErr := file.Write(raw)
+	hash := sha256.New()
+	size, writeErr := io.Copy(io.MultiWriter(file, hash), raw)
 	if err := errors.Join(writeErr, file.Chmod(blobFileMode), file.Sync(), file.Close()); err != nil {
-		return "", err
+		return "", Blob{}, err
 	}
-	return file.Name(), nil
+	blob.Size = size
+	hash.Sum(blob.Digest[:0])
+	blob.Key = blobKey(blob.Digest)
+	return file.Name(), blob, nil
 }
 
 // syncDir flushes a directory, so a file created or renamed in it is still

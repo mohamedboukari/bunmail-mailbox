@@ -43,6 +43,22 @@ type Delivery struct {
 	ReceivedAt time.Time
 }
 
+// Blob names the raw bytes of a message in the blob store.
+type Blob struct {
+	Digest [sha256.Size]byte
+	Key    string
+	Size   int64
+}
+
+// Upload is a message that a mail app stores itself, like a sent one.
+type Upload struct {
+	Blob Blob
+	// Flags can hold anything. The ones that cannot be stored are left out.
+	Flags []string
+	// Date is the arrival date to show (INTERNALDATE), or zero for now.
+	Date time.Time
+}
+
 // Message is a stored message without its bytes.
 type Message struct {
 	UID uint32

@@ -1,19 +1,20 @@
 package messages
 
 import (
+	"bytes"
 	"context"
-	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
 	"time"
 )
 
 // BlobStore keeps the raw bytes of messages. DiskBlobs is the first one; S3
 // can follow behind the same interface.
 type BlobStore interface {
-	// Put stores raw byte for byte and returns its sha256 and its place in the
-	// store. The bytes are durable when it returns.
-	Put(ctx context.Context, raw []byte) (digest [sha256.Size]byte, key string, err error)
+	// Put stores raw byte for byte. The bytes are durable when it returns, and
+	// nothing is kept when raw ends with an error.
+	Put(ctx context.Context, raw io.Reader) (Blob, error)
 	// Open returns the bytes stored at key and their length, or ErrDamaged when
 	// there are none.
 	Open(ctx context.Context, key string) (raw Raw, size int64, err error)
@@ -48,11 +49,11 @@ func (s *Service) NotIngested(ctx context.Context, inboundID string, userIDs []i
 // unused file and never a message without its bytes. A failure for one user
 // does not keep the others from their mail.
 func (s *Service) Receive(ctx context.Context, inboundID string, receivedAt time.Time, raw []byte, userIDs []int64) (stored int, err error) {
-	digest, key, err := s.blobs.Put(ctx, raw)
+	blob, err := s.blobs.Put(ctx, bytes.NewReader(raw))
 	if err != nil {
 		return 0, fmt.Errorf("receive message: %w", err)
 	}
-	if err := s.store.addBlob(ctx, digest, key, int64(len(raw))); err != nil {
+	if err := s.store.addBlob(ctx, blob); err != nil {
 		return 0, fmt.Errorf("receive message: %w", err)
 	}
 
@@ -61,7 +62,7 @@ func (s *Service) Receive(ctx context.Context, inboundID string, receivedAt time
 		added, err := s.store.AddToInbox(ctx, &Delivery{
 			UserID:     userID,
 			InboundID:  inboundID,
-			Blob:       digest,
+			Blob:       blob.Digest,
 			ReceivedAt: receivedAt,
 		})
 		if err != nil {
@@ -73,6 +74,28 @@ func (s *Service) Receive(ctx context.Context, inboundID string, receivedAt time
 		}
 	}
 	return stored, errors.Join(errs...)
+}
+
+// Save stores the bytes of a message that is still arriving, for Append.
+func (s *Service) Save(ctx context.Context, raw io.Reader) (Blob, error) {
+	blob, err := s.blobs.Put(ctx, raw)
+	if err != nil {
+		return Blob{}, fmt.Errorf("save message: %w", err)
+	}
+	return blob, nil
+}
+
+// Append adds a message that Save stored to a folder of the user, and returns
+// its UID. The same message can be added any number of times.
+func (s *Service) Append(ctx context.Context, userID, mailboxID int64, upload *Upload) (uid uint32, err error) {
+	date := upload.Date
+	if date.IsZero() {
+		date = time.Now()
+	}
+	if err := s.store.addBlob(ctx, upload.Blob); err != nil {
+		return 0, fmt.Errorf("append message: %w", err)
+	}
+	return s.store.append(ctx, userID, mailboxID, upload.Blob.Digest, storable(upload.Flags), date)
 }
 
 // UIDs returns the UIDs in a folder of the user, in ascending order.

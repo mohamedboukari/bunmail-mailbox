@@ -21,8 +21,4 @@ func (unavailable) Delete(string) error { return errNotAvailable }
 
 func (unavailable) Rename(string, string, *imap.RenameOptions) error { return errNotAvailable }
 
-func (unavailable) Append(string, imap.LiteralReader, *imap.AppendOptions) (*imap.AppendData, error) {
-	return nil, errNotAvailable
-}
-
 func (unavailable) Copy(imap.NumSet, string) (*imap.CopyData, error) { return nil, errNotAvailable }

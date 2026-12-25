@@ -83,22 +83,13 @@ func (s *Service) Changes(ctx context.Context, userID, mailboxID, since int64) (
 	return s.store.changes(ctx, userID, mailboxID, since)
 }
 
-// normalize checks flags and returns each once. IMAP does not distinguish
-// capitals in them.
+// normalize checks flags and returns each once.
 func normalize(flags []string) ([]string, error) {
 	var normal []string
 	for _, flag := range flags {
-		if strings.HasPrefix(flag, `\`) {
-			known := slices.IndexFunc(systemFlags, func(system string) bool { return strings.EqualFold(system, flag) })
-			if known < 0 {
-				return nil, fmt.Errorf("system flag is unknown: %w", ErrBadFlag)
-			}
-			flag = systemFlags[known]
-		} else if !isKeyword(flag) {
-			return nil, fmt.Errorf("keyword has characters that are not allowed: %w", ErrBadFlag)
-		}
-		if len(flag) > maxKeywordLength {
-			return nil, fmt.Errorf("keyword of %d characters: %w", len(flag), ErrFlagLimit)
+		flag, err := normalizeFlag(flag)
+		if err != nil {
+			return nil, err
 		}
 		if !hasFlag(normal, flag) {
 			normal = append(normal, flag)
@@ -109,6 +100,42 @@ func normalize(flags []string) ([]string, error) {
 		}
 	}
 	return normal, nil
+}
+
+// storable returns the flags that can be stored, each once. It is for a new
+// message: that it is kept matters more than all of its labels.
+func storable(flags []string) []string {
+	kept := []string{}
+	for _, flag := range flags {
+		flag, err := normalizeFlag(flag)
+		if err != nil || hasFlag(kept, flag) {
+			continue
+		}
+		kept = append(kept, flag)
+		if checkCount(kept) != nil {
+			kept = kept[:len(kept)-1]
+		}
+	}
+	return kept
+}
+
+// normalizeFlag checks a flag and returns it the way it is stored. IMAP does
+// not distinguish capitals in flags.
+func normalizeFlag(flag string) (string, error) {
+	if strings.HasPrefix(flag, `\`) {
+		known := slices.IndexFunc(systemFlags, func(system string) bool { return strings.EqualFold(system, flag) })
+		if known < 0 {
+			return "", fmt.Errorf("system flag is unknown: %w", ErrBadFlag)
+		}
+		return systemFlags[known], nil
+	}
+	if !isKeyword(flag) {
+		return "", fmt.Errorf("keyword has characters that are not allowed: %w", ErrBadFlag)
+	}
+	if len(flag) > maxKeywordLength {
+		return "", fmt.Errorf("keyword of %d characters: %w", len(flag), ErrFlagLimit)
+	}
+	return flag, nil
 }
 
 // isKeyword reports whether text is an atom of IMAP.
