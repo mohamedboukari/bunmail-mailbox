@@ -32,6 +32,11 @@ const ingestQueueSize = 1000
 // long.
 var ingestRetryWaits = []time.Duration{time.Second, 5 * time.Second, 30 * time.Second}
 
+// imapKeepAlive finds mail apps that went away without a word, which matters
+// when they wait for mail for hours. Go would ask every 15 seconds, and each
+// time wake up a phone.
+var imapKeepAlive = net.KeepAliveConfig{Enable: true, Idle: 2 * time.Minute, Interval: 30 * time.Second, Count: 4}
+
 // Limits of the webhook listener. BunMail sends a few hundred bytes and gives
 // up after 10 seconds, so a slower caller is not BunMail.
 const (
@@ -103,6 +108,7 @@ func serve(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, logger *
 	if err != nil {
 		return fmt.Errorf("listen for webhooks: %w", err)
 	}
+	listen.KeepAliveConfig = imapKeepAlive
 	imapListener, err := listen.Listen(ctx, "tcp", cfg.IMAP.ListenAddr)
 	if err != nil {
 		_ = listener.Close() // Nothing has connected yet.

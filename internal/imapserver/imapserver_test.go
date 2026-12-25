@@ -17,6 +17,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -121,6 +122,11 @@ type fakeMessages struct {
 	// did not.
 	diskFull bool
 	appended []int64
+	// slow is how long it takes to look for changes, and looks counts that.
+	slow  time.Duration
+	looks int
+	// signals has the channel of each watcher.
+	signals []chan struct{}
 }
 
 func (f *fakeMessages) set(change func(*fakeMessages)) {
@@ -143,6 +149,11 @@ func (f *fakeMessages) UIDs(context.Context, int64, int64) ([]uint32, error) {
 
 // Changes has the arrival of the message as MODSEQ 1, and its end as 3.
 func (f *fakeMessages) Changes(_ context.Context, _, _, since int64) (messages.Changes, error) {
+	f.mutex.Lock()
+	f.looks++
+	slow := f.slow
+	f.mutex.Unlock()
+	time.Sleep(slow)
 	f.mutex.Lock()
 	defer f.mutex.Unlock()
 	switch {
@@ -171,6 +182,28 @@ func (*fakeMessages) Expunge(context.Context, int64, int64, []uint32) ([]uint32,
 // ChangeFlags always fails, as with a database that can only be read.
 func (*fakeMessages) ChangeFlags(context.Context, int64, int64, []uint32, messages.FlagChange) (messages.FlagResult, error) {
 	return messages.FlagResult{}, errors.New("database is read-only")
+}
+
+func (f *fakeMessages) Watch(int64) (changed <-chan struct{}, stop func()) {
+	signal := make(chan struct{}, 1)
+	f.set(func(f *fakeMessages) { f.signals = append(f.signals, signal) })
+	return signal, func() {
+		f.set(func(f *fakeMessages) {
+			f.signals = slices.DeleteFunc(f.signals, func(other chan struct{}) bool { return other == signal })
+		})
+	}
+}
+
+// signal tells every watcher that something changed.
+func (f *fakeMessages) signal() {
+	f.mutex.Lock()
+	defer f.mutex.Unlock()
+	for _, signal := range f.signals {
+		select {
+		case signal <- struct{}{}:
+		default:
+		}
+	}
 }
 
 // Save reads the message in pieces, or fails like a full disk.

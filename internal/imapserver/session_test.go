@@ -52,6 +52,15 @@ type remoteConn struct {
 
 func (c remoteConn) RemoteAddr() net.Addr { return c.remote }
 
+// Read ends like that of a real connection when it was closed on our side.
+func (c remoteConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if errors.Is(err, io.ErrClosedPipe) {
+		err = net.ErrClosed
+	}
+	return n, err
+}
+
 func (l *pipeListener) dial() net.Conn { return l.dialFrom("192.0.2.1") }
 
 func (l *pipeListener) dialFrom(address string) net.Conn {

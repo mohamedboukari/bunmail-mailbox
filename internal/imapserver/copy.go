@@ -30,12 +30,16 @@ func (s *session) target(command, name string) (mailboxes.Status, error) {
 
 // Copy answers COPY and UID COPY.
 func (s *session) Copy(set imap.NumSet, name string) (*imap.CopyData, error) {
+	s.mutex.Lock()
+	defer s.mutex.Unlock()
 	data, _, err := s.transfer("COPY", s.server.services.Messages.Copy, set, name)
 	return data, err
 }
 
 // Move answers MOVE and UID MOVE. Mail apps use it to delete and to archive.
 func (s *session) Move(w *goimap.MoveWriter, set imap.NumSet, name string) error {
+	s.mutex.Lock()
+	defer s.mutex.Unlock()
 	if s.open.readOnly {
 		return errReadOnly
 	}

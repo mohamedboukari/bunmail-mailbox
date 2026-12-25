@@ -145,6 +145,8 @@ func (s *session) Status(name string, _ *imap.StatusOptions) (*imap.StatusData, 
 // Select opens a folder, for SELECT and for EXAMINE. The library has closed
 // the previous one.
 func (s *session) Select(name string, options *imap.SelectOptions) (*imap.SelectData, error) {
+	s.mutex.Lock()
+	defer s.mutex.Unlock()
 	status, err := s.status("SELECT", name)
 	if err != nil {
 		return nil, err
@@ -174,6 +176,8 @@ func (s *session) Select(name string, options *imap.SelectOptions) (*imap.Select
 
 // Unselect closes the folder.
 func (s *session) Unselect() error {
+	s.mutex.Lock()
+	defer s.mutex.Unlock()
 	s.open = nil
 	return nil
 }

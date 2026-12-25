@@ -13,6 +13,8 @@ import (
 //
 // Like STORE it goes in steps, and the ones before a failure stay.
 func (s *session) Expunge(w *goimap.ExpungeWriter, set *imap.UIDSet) error {
+	s.mutex.Lock()
+	defer s.mutex.Unlock()
 	if s.open.readOnly {
 		return errReadOnly
 	}

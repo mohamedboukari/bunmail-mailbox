@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/netip"
+	"sync"
 	"time"
 
 	"github.com/emersion/go-imap/v2"
@@ -64,6 +65,10 @@ type session struct {
 	wrong   int
 	refusal error
 	login   users.Login
+	// mutex guards open. The library runs one command after the other, but when
+	// a client ends IDLE with something else than DONE, it goes on while Idle
+	// may still be at work.
+	mutex sync.Mutex
 	// open is the selected folder, or nil.
 	open *openFolder
 }
@@ -235,12 +240,6 @@ func (s *session) refuseAll(answer error) error {
 	s.refusal = answer
 	s.hangUp <- struct{}{}
 	return answer
-}
-
-// Idle runs until the client ends it or the connection is closed.
-func (*session) Idle(_ *goimap.UpdateWriter, stop <-chan struct{}) error {
-	<-stop
-	return nil
 }
 
 // errTryLater answers a command that failed for a reason of ours.
