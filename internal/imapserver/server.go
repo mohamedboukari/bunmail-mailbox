@@ -61,6 +61,8 @@ type Messages interface {
 	Changes(ctx context.Context, userID, mailboxID, since int64) (messages.Changes, error)
 	Deleted(ctx context.Context, userID, mailboxID int64) ([]uint32, error)
 	Expunge(ctx context.Context, userID, mailboxID int64, uids []uint32) ([]uint32, error)
+	Copy(ctx context.Context, userID, source, target int64, uids []uint32) (messages.Copied, error)
+	Move(ctx context.Context, userID, source, target int64, uids []uint32) (messages.Copied, error)
 }
 
 // Services are the features the server gives access to.
@@ -115,8 +117,11 @@ func (s *Server) Serve(ctx context.Context, plain net.Listener) error {
 		NewSession: func(conn *goimap.Conn) (goimap.Session, *goimap.GreetingData, error) {
 			return s.newSession(serving, conn), nil, nil
 		},
-		// SPECIAL-USE and CHILDREN are what List adds to a folder.
-		Caps:   imap.CapSet{imap.CapIMAP4rev1: {}, imap.CapSpecialUse: {}, imap.CapChildren: {}},
+		// SPECIAL-USE and CHILDREN are what List adds to a folder. UIDPLUS is
+		// UID EXPUNGE, and the new UIDs in the answers of APPEND and COPY.
+		Caps: imap.CapSet{
+			imap.CapIMAP4rev1: {}, imap.CapSpecialUse: {}, imap.CapChildren: {}, imap.CapUIDPlus: {}, imap.CapMove: {},
+		},
 		Logger: libraryLogger{s.logger},
 	})
 	// It returns after a stop, whose reason this does not replace.

@@ -1,0 +1,5 @@
+kind: Added
+body: Mail apps can copy and move messages between folders, which is how they archive and delete. A move happens for all messages or for none.
+time: 2026-12-25T15:04:15.892355+01:00
+custom:
+    Issue: "23"
