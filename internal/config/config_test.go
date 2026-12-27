@@ -37,6 +37,9 @@ const testWebhookSecret = "test-webhook-secret-not-a-real-one-0000"
 // a real key.
 const testBunMailAPIKey = "test-bunmail-key-not-a-real-one-0000000"
 
+// testManagementSecret is plainly not a real secret.
+const testManagementSecret = "test-management-secret-not-a-real-one"
+
 func TestLoad(t *testing.T) {
 	t.Parallel()
 
@@ -264,6 +267,30 @@ func TestLoad(t *testing.T) {
 			wantKeys: []string{envIngestCatchAll},
 		},
 		{
+			name:     "short management secret",
+			edit:     func(env map[string]string) { env[envManagementKey] = testManagementSecret[:31] },
+			wantErr:  []error{ErrInvalid},
+			wantKeys: []string{envManagementKey, "at least 32"},
+		},
+		{
+			name:     "management secret with a space",
+			edit:     func(env map[string]string) { env[envManagementKey] = testManagementSecret + " x" },
+			wantErr:  []error{ErrInvalid},
+			wantKeys: []string{envManagementKey},
+		},
+		{
+			name:     "management secret that is the webhook secret",
+			edit:     func(env map[string]string) { env[envManagementKey] = testWebhookSecret },
+			wantErr:  []error{ErrInvalid},
+			wantKeys: []string{envManagementKey, envWebhookSigningKey},
+		},
+		{
+			name:     "management secret that is the bunmail api key",
+			edit:     func(env map[string]string) { env[envManagementKey] = " " + testBunMailAPIKey },
+			wantErr:  []error{ErrInvalid},
+			wantKeys: []string{envManagementKey, envBunMailAdminKey},
+		},
+		{
 			name: "every problem is reported at once",
 			edit: func(env map[string]string) {
 				env[envIMAPListenAddr] = ":0"
@@ -325,6 +352,20 @@ func TestLoad(t *testing.T) {
 				t.Errorf("Load() config = %+v, want zero value on error", got)
 			}
 		})
+	}
+}
+
+func TestLoadManagement(t *testing.T) {
+	t.Parallel()
+
+	// Off unless somebody asks for it, also with a line left blank.
+	for value, want := range map[string]string{"": "", "  ": "", testManagementSecret + "\n": testManagementSecret, testManagementSecret[:32]: testManagementSecret[:32]} {
+		env := validEnv()
+		env[envManagementKey] = value
+		got, err := Load(mapLookup(env))
+		if err != nil || got.Management.Secret != want {
+			t.Errorf("Load() with %q = %q, %v, want %q", value, got.Management.Secret, err, want)
+		}
 	}
 }
 
@@ -403,6 +444,7 @@ func TestErrorsNeverContainValues(t *testing.T) {
 		{name: "bunmail url with credentials", key: envBunMailURL, value: "http://me:" + secret + "@bunmail"},
 		{name: "bunmail url that does not parse", key: envBunMailURL, value: "http://" + secret + " host/%zz"},
 		{name: "short bunmail api key", key: envBunMailAdminKey, value: secret},
+		{name: "short management secret", key: envManagementKey, value: secret},
 	}
 
 	for _, tt := range tests {

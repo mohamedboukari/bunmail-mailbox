@@ -23,17 +23,22 @@ var (
 	ErrBadAddress = errors.New("not a usable email address")
 	// ErrUserExists reports an address that already belongs to a user.
 	ErrUserExists = errors.New("user already exists")
-	// ErrNoUser reports an address without a user.
+	// ErrNoUser reports an address or an id without a user.
 	ErrNoUser = errors.New("no such user")
 	// ErrBadName reports an unusable name for an app password.
 	ErrBadName = errors.New("name must be 1 to 64 printable characters")
 	// ErrNameTaken reports a name that another live app password of the user
 	// already has.
 	ErrNameTaken = errors.New("an app password with this name already exists")
-	// ErrNoAppPassword reports a name without a live app password.
+	// ErrNoAppPassword reports a name or an id without a live app password.
 	ErrNoAppPassword = errors.New("no such app password")
 	// ErrUserDisabled reports a new password or key for a disabled user.
 	ErrUserDisabled = errors.New("the user is disabled")
+	// ErrNotConfirmed reports a delete that did not repeat the address.
+	ErrNotConfirmed = errors.New("the address does not belong to this user")
+	// ErrNoSendingKey reports that BunMail did not make a key, so nothing was
+	// changed.
+	ErrNoSendingKey = errors.New("BunMail did not create a sending key")
 	// ErrKeyStillWorks reports that a change was made, and that a sending key it
 	// should have stopped is not revoked yet. RevokeUnusedKeys tries again.
 	ErrKeyStillWorks = errors.New("a sending key could not be revoked and still works; the running service tries again every minute")
@@ -63,6 +68,7 @@ type User struct {
 // AppPassword describes the password of one device. The password itself is
 // only known at the moment it is created.
 type AppPassword struct {
+	ID int64
 	// Name is what the user calls the device.
 	Name string
 	// Label is the first group of the password. It is not secret, and helps to
@@ -77,12 +83,19 @@ type AppPassword struct {
 	CanSend bool
 }
 
+// SendingUserName is what a mail app sends as the user name next to a sending
+// key. BunMail only looks at the key.
+const SendingUserName = "apikey"
+
 // Credentials are what one device needs to receive and to send. Neither secret
 // can be shown again.
 type Credentials struct {
+	// Device is the device they belong to.
+	Device AppPassword
 	// Address is the user name for receiving.
 	Address string
-	// AppPassword is the password for receiving, over IMAP.
+	// AppPassword is the password for receiving, over IMAP. It is empty when only
+	// the sending key is new.
 	AppPassword bunmail.Secret
 	// SendingKey is the password for sending, over BunMail's SMTP.
 	SendingKey bunmail.Secret

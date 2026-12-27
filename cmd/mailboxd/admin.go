@@ -52,10 +52,6 @@ var adminCommands = []adminCommand{
 	{[2]string{"sending-key", "renew"}, "<address> <device>", 2, true, "give a device a new password for sending and show it once", renewSendingKey},
 }
 
-// sendingUserName is what a mail app sends as the user name next to a sending
-// key. BunMail only looks at the key.
-const sendingUserName = "apikey"
-
 // errOutput reports a result that could not be printed.
 var errOutput = errors.New("the command worked, but its result could not be printed")
 
@@ -216,7 +212,7 @@ Sending (SMTP, port 465, SSL/TLS)
   user name  %s
   password   %s
 This is the only time these passwords are shown.`,
-		credentials.Address, credentials.AppPassword.Reveal(), sendingUserName, credentials.SendingKey.Reveal())
+		credentials.Address, credentials.AppPassword.Reveal(), users.SendingUserName, credentials.SendingKey.Reveal())
 }
 
 func listAppPasswords(ctx context.Context, service *users.Service, args []string, out io.Writer) error {
@@ -246,7 +242,7 @@ func renewSendingKey(ctx context.Context, service *users.Service, args []string,
 	return printChange(out, err, `Sending (SMTP, port 465, SSL/TLS)
   user name  %s
   password   %s
-This is the only time this password is shown. The one for receiving stays the same.`, sendingUserName, key.Reveal())
+This is the only time this password is shown. The one for receiving stays the same.`, users.SendingUserName, key.Reveal())
 }
 
 // formatTime prints a time in UTC to the minute, and a dash for none.

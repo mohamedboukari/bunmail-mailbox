@@ -101,35 +101,38 @@ func (s *Store) list(ctx context.Context) ([]User, error) {
 
 // user returns the user with this address.
 func (s *Store) user(ctx context.Context, address string) (User, error) {
-	rows, err := s.pool.Query(ctx, "SELECT "+userColumns+" FROM users WHERE address = $1", address)
+	return s.oneUser(ctx, "SELECT "+userColumns+" FROM users WHERE address = $1", address)
+}
+
+// userByID returns the user with this id.
+func (s *Store) userByID(ctx context.Context, userID int64) (User, error) {
+	return s.oneUser(ctx, "SELECT "+userColumns+" FROM users WHERE id = $1", userID)
+}
+
+// setStatus changes the status of a user and returns them as they are now.
+func (s *Store) setStatus(ctx context.Context, userID int64, status string) (User, error) {
+	return s.oneUser(ctx, "UPDATE users SET status = $2 WHERE id = $1 RETURNING "+userColumns, userID, status)
+}
+
+// oneUser returns the user a statement is about.
+func (s *Store) oneUser(ctx context.Context, statement string, args ...any) (User, error) {
+	rows, err := s.pool.Query(ctx, statement, args...)
 	if err != nil {
-		return User{}, fmt.Errorf("find user: %w", err)
+		return User{}, fmt.Errorf("query user: %w", err)
 	}
 	user, err := pgx.CollectExactlyOneRow(rows, pgx.RowToStructByPos[User])
 	if errors.Is(err, pgx.ErrNoRows) {
 		return User{}, ErrNoUser
 	}
 	if err != nil {
-		return User{}, fmt.Errorf("find user: %w", err)
+		return User{}, fmt.Errorf("read user: %w", err)
 	}
 	return user, nil
 }
 
-// setStatus changes the status of a user.
-func (s *Store) setStatus(ctx context.Context, address, status string) error {
-	changed, err := s.pool.Exec(ctx, "UPDATE users SET status = $2 WHERE address = $1", address, status)
-	if err != nil {
-		return fmt.Errorf("update user: %w", err)
-	}
-	if changed.RowsAffected() == 0 {
-		return ErrNoUser
-	}
-	return nil
-}
-
 // delete removes a user. The schema removes everything that belongs to them.
-func (s *Store) delete(ctx context.Context, address string) error {
-	deleted, err := s.pool.Exec(ctx, "DELETE FROM users WHERE address = $1", address)
+func (s *Store) delete(ctx context.Context, userID int64) error {
+	deleted, err := s.pool.Exec(ctx, "DELETE FROM users WHERE id = $1", userID)
 	if err != nil {
 		return fmt.Errorf("delete user: %w", err)
 	}
@@ -141,21 +144,24 @@ func (s *Store) delete(ctx context.Context, address string) error {
 
 // addAppPassword stores the hash of a new app password and the id of the key the
 // same device sends with, for a user who is still active.
-func (s *Store) addAppPassword(ctx context.Context, userID int64, name, label, hash, keyID string) error {
+func (s *Store) addAppPassword(ctx context.Context, userID int64, name, label, hash, keyID string) (AppPassword, error) {
 	const insert = `
 		WITH device AS (
 			INSERT INTO app_passwords (user_id, name, label, password_hash)
 			SELECT id, $2, $3, $4 FROM users WHERE id = $1 AND status = 'active'
-			RETURNING id)
-		INSERT INTO sending_keys (bunmail_key_id, app_password_id) SELECT $5, id FROM device`
-	added, err := s.pool.Exec(ctx, insert, userID, name, label, hash, keyID)
+			RETURNING id, created_at),
+		key AS (
+			INSERT INTO sending_keys (bunmail_key_id, app_password_id) SELECT $5, id FROM device)
+		SELECT id, created_at FROM device`
+	device := AppPassword{Name: name, Label: label, CanSend: true}
+	err := s.pool.QueryRow(ctx, insert, userID, name, label, hash, keyID).Scan(&device.ID, &device.CreatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return AppPassword{}, ErrUserDisabled
+	}
 	if err != nil {
-		return fmt.Errorf("insert app password: %w", known(err))
+		return AppPassword{}, fmt.Errorf("insert app password: %w", known(err))
 	}
-	if added.RowsAffected() == 0 {
-		return ErrUserDisabled
-	}
-	return nil
+	return device, nil
 }
 
 // liveAppPassword returns the id of the app password with this name that is not
@@ -216,13 +222,31 @@ func (s *Store) forgetSendingKey(ctx context.Context, keyID string) error {
 	return nil
 }
 
+// selectDevices reads the fields of AppPassword, in order.
+const selectDevices = `
+	SELECT id, name, label, created_at, last_used_at, revoked_at,
+		EXISTS (SELECT FROM sending_keys k WHERE k.app_password_id = p.id)
+	FROM app_passwords p`
+
+// liveDevice returns an app password of this user that is not revoked.
+func (s *Store) liveDevice(ctx context.Context, userID, appPasswordID int64) (AppPassword, error) {
+	rows, err := s.pool.Query(ctx, selectDevices+" WHERE user_id = $1 AND id = $2 AND revoked_at IS NULL", userID, appPasswordID)
+	if err != nil {
+		return AppPassword{}, fmt.Errorf("find app password: %w", err)
+	}
+	device, err := pgx.CollectExactlyOneRow(rows, pgx.RowToStructByPos[AppPassword])
+	if errors.Is(err, pgx.ErrNoRows) {
+		return AppPassword{}, ErrNoAppPassword
+	}
+	if err != nil {
+		return AppPassword{}, fmt.Errorf("find app password: %w", err)
+	}
+	return device, nil
+}
+
 // appPasswords returns the app passwords of a user, oldest first.
 func (s *Store) appPasswords(ctx context.Context, userID int64) ([]AppPassword, error) {
-	const query = `
-		SELECT name, label, created_at, last_used_at, revoked_at,
-			EXISTS (SELECT FROM sending_keys k WHERE k.app_password_id = p.id)
-		FROM app_passwords p WHERE user_id = $1 ORDER BY id`
-	rows, err := s.pool.Query(ctx, query, userID)
+	rows, err := s.pool.Query(ctx, selectDevices+" WHERE user_id = $1 ORDER BY id", userID)
 	if err != nil {
 		return nil, fmt.Errorf("list app passwords: %w", err)
 	}
@@ -233,10 +257,10 @@ func (s *Store) appPasswords(ctx context.Context, userID int64) ([]AppPassword, 
 	return passwords, nil
 }
 
-// revokeAppPassword revokes the live app password with this name.
-func (s *Store) revokeAppPassword(ctx context.Context, userID int64, name string) error {
-	const update = "UPDATE app_passwords SET revoked_at = now() WHERE user_id = $1 AND name = $2 AND revoked_at IS NULL"
-	revoked, err := s.pool.Exec(ctx, update, userID, name)
+// revokeAppPassword revokes a live app password of this user.
+func (s *Store) revokeAppPassword(ctx context.Context, userID, appPasswordID int64) error {
+	const update = "UPDATE app_passwords SET revoked_at = now() WHERE user_id = $1 AND id = $2 AND revoked_at IS NULL"
+	revoked, err := s.pool.Exec(ctx, update, userID, appPasswordID)
 	if err != nil {
 		return fmt.Errorf("update app password: %w", err)
 	}

@@ -16,6 +16,7 @@ import (
 	"github.com/mohamedboukari/bunmail-mailbox/internal/imapserver"
 	"github.com/mohamedboukari/bunmail-mailbox/internal/ingest"
 	"github.com/mohamedboukari/bunmail-mailbox/internal/mailboxes"
+	"github.com/mohamedboukari/bunmail-mailbox/internal/management"
 	"github.com/mohamedboukari/bunmail-mailbox/internal/messages"
 	"github.com/mohamedboukari/bunmail-mailbox/internal/users"
 )
@@ -42,7 +43,8 @@ const revokeKeysInterval = time.Minute
 var imapKeepAlive = net.KeepAliveConfig{Enable: true, Idle: 2 * time.Minute, Interval: 30 * time.Second, Count: 4}
 
 // Limits of the webhook listener. BunMail sends a few hundred bytes and gives
-// up after 10 seconds, so a slower caller is not BunMail.
+// up after 10 seconds, so a slower caller is not BunMail. The management API is
+// on the same listener and gives itself more time to answer.
 const (
 	webhookReadTimeout    = 10 * time.Second
 	webhookWriteTimeout   = 10 * time.Second
@@ -93,9 +95,17 @@ func serve(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, logger *
 
 	catchUp := ingest.NewCatchUp(ingestService, bunMail, ingest.NewStore(pool), cfg.Ingest.CatchUpInterval)
 
+	// Stops the workers when a listener fails, as well as on shutdown.
+	workCtx, stopWork := context.WithCancel(ctx)
+	defer stopWork()
+
 	verifier := ingest.NewVerifier(cfg.Ingest.WebhookSecret, cfg.Ingest.WebhookTolerance, time.Now)
 	mux := http.NewServeMux()
 	mux.Handle(webhookPath, ingest.NewHandler(verifier, ingestService, logger))
+	// Without a secret its paths do not exist.
+	if cfg.Management.Secret != "" {
+		mux.Handle(management.PathPrefix, untilStopped(workCtx, management.NewHandler(cfg.Management.Secret, userService, logger)))
+	}
 	server := &http.Server{
 		Handler:        mux,
 		ReadTimeout:    webhookReadTimeout,
@@ -119,9 +129,6 @@ func serve(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, logger *
 		return fmt.Errorf("listen for IMAP: %w", err)
 	}
 
-	// Stops the workers when a listener fails, as well as on shutdown.
-	workCtx, stopWork := context.WithCancel(ctx)
-	defer stopWork()
 	var work sync.WaitGroup
 	work.Go(func() { ingestService.Run(workCtx) })
 	work.Go(func() { catchUp.Run(workCtx) })
@@ -137,6 +144,7 @@ func serve(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, logger *
 		"webhook_path", webhookPath,
 		"imap_addr", imapListener.Addr().String(),
 		"catch_all", cfg.Ingest.CatchAllAddress != "",
+		"management_api", cfg.Management.Secret != "",
 	)
 
 	var failure error
@@ -161,4 +169,15 @@ func serve(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, logger *
 	}
 	work.Wait()
 	return failure
+}
+
+// untilStopped cancels the requests to next when stopped ends. They may wait for
+// BunMail for longer than a shutdown lasts.
+func untilStopped(stopped context.Context, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithCancel(r.Context())
+		defer cancel()
+		defer context.AfterFunc(stopped, cancel)()
+		next.ServeHTTP(w, r.WithContext(ctx)) //nolint:contextcheck // ctx comes from the request, stopped only cancels it
+	})
 }

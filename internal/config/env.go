@@ -54,3 +54,16 @@ func parseInt(key, raw string, lowest, highest int) (int, error) {
 	}
 	return n, nil
 }
+
+// validateHeaderSecret checks that a secret is long enough and can be sent in a
+// header.
+func validateHeaderSecret(key, secret string, minLength int) error {
+	if len(secret) < minLength {
+		return fmt.Errorf("%s: must be at least %d characters: %w", key, minLength, ErrInvalid)
+	}
+	notPrintable := func(r rune) bool { return r <= ' ' || r > '~' }
+	if strings.ContainsFunc(secret, notPrintable) {
+		return fmt.Errorf("%s: holds a space or a character that is not ASCII: %w", key, ErrInvalid)
+	}
+	return nil
+}

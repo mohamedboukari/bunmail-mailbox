@@ -2,7 +2,7 @@
 
 How bunmail-mailbox is built and how it fits next to BunMail. The full design rationale, IMAP feature phases and milestones are in [docs/plan.md](docs/plan.md); this file describes the structure the code follows.
 
-> **Status:** `cmd/mailboxd` receives mail: it takes BunMail's webhook, looks for mail the webhook missed, and stores each message for its recipients. Accounts and app passwords are managed with the `mailboxd user`, `mailboxd app-password` and `mailboxd sending-key` commands. Mail apps can log in over IMAP, see their folders, read messages and change their flags; deleting them follows. The spam check and `internal/middleware` are planned and land with their milestones.
+> **Status:** `cmd/mailboxd` receives mail: it takes BunMail's webhook, looks for mail the webhook missed, and stores each message for its recipients. Accounts and app passwords are managed with the `mailboxd user`, `mailboxd app-password` and `mailboxd sending-key` commands, or by another program through the management API. Mail apps can log in over IMAP, see their folders, read messages and change their flags; deleting them follows. The spam check and `internal/middleware` are planned and land with their milestones.
 
 ## Components
 
@@ -12,6 +12,7 @@ How bunmail-mailbox is built and how it fits next to BunMail. The full design ra
 | Config | `internal/config` | Reads and validates the environment; refuses to boot on a bad value |
 | IMAP server | `internal/imapserver` | Thin adapter over `go-imap/v2`'s `imapserver`: protocol in, service calls out. No SQL, no business logic |
 | Users | `internal/users` | Accounts, app passwords (argon2id), login check and lockout, the BunMail sending key of each device |
+| Management API | `internal/management` | HTTP API to manage users and devices, off by default. Checks the secret, calls the users service, shapes the answers |
 | Mailboxes | `internal/mailboxes` | Folders, SPECIAL-USE, UIDVALIDITY, UID allocation, flags |
 | Messages | `internal/messages` | Metadata, de-duplication, and the blob store: raw RFC 822 bytes on disk named by sha256 (stored byte for byte, shared by every copy) |
 | Message parser | `internal/rfc822` | Finds the header, the parts and the envelope of a raw message. Knows nothing about IMAP or storage |
@@ -126,6 +127,7 @@ Mail apps connect to port 993 (implicit TLS), log in with the address and an app
 `internal/users` creates accounts and checks logins. There is no open signup, and no main account password: mail apps only use app passwords, so nothing would check one before there is a web page.
 
 - **The operator manages accounts** with commands of the same binary (`cmd/mailboxd/admin.go`): `mailboxd user add|list|disable|enable|delete`, `mailboxd app-password add|list|revoke` and `mailboxd sending-key renew`. They read `DATABASE_URL`, and the settings of BunMail when they create or revoke a sending key, and refuse to work on a database that does not have exactly their migrations: only the service migrates. Results go to the terminal, never to the log.
+- **Another program can manage them too**, through the management API (see below). Both only call the users service, so they have the same rules.
 - **Creating a user** also creates `INBOX`, `Sent`, `Drafts`, `Trash`, `Junk` and `Archive` (`internal/mailboxes`) in the same transaction, so a user without an `INBOX` never exists.
 - **An app password** has 20 characters in groups of 4 and is made by the service, one per device. It is shown once. Capitals, missing dashes and the letters o, i and l for 0 and 1 are accepted when it is typed.
 - **The first group is a label, not a secret.** It is stored as it is and finds the one row to check, so a login costs one hash however many devices a user has. The other 16 characters are 80 random bits, stored as an argon2id hash (19 MiB, 2 passes, 1 thread) that carries its own costs, so they can be raised later.
@@ -143,21 +145,33 @@ Mail apps connect to port 993 (implicit TLS), log in with the address and an app
 Mail apps send through BunMail's SMTP submission (465 or 587), authenticated with a BunMail API key that is restricted to the user's own address. bunmail-mailbox creates and revokes these keys through BunMail's API (`internal/users/sending_keys.go`). Phase 2 may add its own submission port that relays to BunMail (see docs/plan.md, section 6).
 
 - **One key per device,** made together with its app password and shown with it, once. A key cannot be shown again, so with one key per user every new device would need a new key on all the others. It also lets an operator cut off one lost phone.
-- **Both passwords or none.** The key is made first. When the app password cannot be stored, or BunMail cannot be reached, nothing is left behind: a key that was already made is revoked. If that fails too, or the process ends in between, a key stays in BunMail that nobody has ever seen.
+- **Both passwords or none.** The key is made first. When the app password cannot be stored, or BunMail cannot be reached, nothing is left behind: a key that was already made is revoked. If that fails too, the process ends in between, or BunMail makes the key only after the service gave up waiting, a key stays in BunMail that nobody has ever seen.
 - **Only the id of a key is stored** (`sending_keys`), never the key. In BunMail it is called `Mailbox: <device>`, without the address, because BunMail logs the names of keys.
 - **What ends a device ends its key:** revoking the app password, renewing the key, and disabling or deleting the user. The change in the database comes first, so receiving stops in any case. Then the command revokes the key in BunMail.
 - **A key that must stop is never forgotten.** When BunMail does not answer within 10 seconds, the command says that the key still works and ends with an error, and the service tries again every minute. Which keys have to go is not a list of its own: it is every key in `sending_keys` without a live app password of an active user. A row is removed only after BunMail has confirmed.
 - **After a user is enabled again** their devices can receive at once, but BunMail cannot revive a revoked key: `mailboxd sending-key renew` gives a device a new one. `mailboxd app-password list` shows which devices can send.
 - **Mail that BunMail has accepted but not yet delivered** when a key is revoked is not sent any more. That is BunMail's rule.
 
+### Management API
+
+`internal/management` lets another program, such as BunMail's dashboard, do what the commands do. The requests and answers are in [docs/api.md](docs/api.md).
+
+- **Off by default.** Without `MANAGEMENT_API_SECRET` its paths do not exist. The secret must differ from the webhook secret and the BunMail API key, or the service does not start.
+- **On the port of the webhook**, which is never published. A second port would be one more to keep closed. The time limit for an answer on that port is made for the webhook, so the API extends it after it has accepted the secret.
+- **The secret comes first** (`guard.go`): it is compared in constant time before the body is read and before the path is looked at. 10 wrong ones within a minute refuse that IP address for a minute. Each IPv6 address counts for itself, because the containers of a private network share a /64.
+- **Ids in the paths, never addresses**, so proxies and logs do not collect them. Deleting a user also needs their address in the body: a wrong id must not cost anyone their mail.
+- **A change that is made is a success**, also when BunMail could not be reached to stop a sending key. The answer then says `sendingKeyPending`, and the service goes on trying.
+- **A stop of the service cancels its requests**, because one may wait for BunMail for longer than a shutdown lasts.
+
 ## Layout
 
 ```
 cmd/mailboxd/                   main.go (start, stop), serve.go (wiring), admin.go (account commands)
 internal/
-  config/      config.go, env.go, imap.go, bunmail.go, database.go
+  config/      config.go, env.go, imap.go, bunmail.go, database.go, management.go
   db/          db.go (pool), migrate.go
   users/       service.go, store.go, password.go (argon2id), throttle.go (lockout), sending_keys.go, types.go
+  management/  handler.go, guard.go (secret and limit), serialize.go   (HTTP API, only calls users)
   mailboxes/   service.go, store.go, types.go
   messages/    service.go, flags.go (rules for flags), expunge.go, copy.go, watch.go (signals), store.go, blobs.go (raw bytes on disk), types.go
   rfc822/      parse.go (parts), header.go, value.go, envelope.go (raw message -> where its parts are)
@@ -211,7 +225,7 @@ The blob store is a directory on a volume (`BLOB_DIR`; S3 can be added behind th
 | Port | Who listens | Purpose |
 | --- | --- | --- |
 | 993 | bunmail-mailbox | IMAP over implicit TLS, the only port it publishes |
-| 8080 (internal) | bunmail-mailbox | `email.received` webhook, reachable from BunMail only, never published |
+| 8080 (internal) | bunmail-mailbox | `email.received` webhook, and the management API when it is on. No encryption, reachable from BunMail only, never published |
 | 11333 (internal) | rspamd | spam check called by `ingest`, never published |
 | 25 | BunMail | inbound mail from the internet; bunmail-mailbox never listens on 25 |
 | 465 / 587 | BunMail | SMTP submission from mail apps |
@@ -222,4 +236,5 @@ The blob store is a directory on a volume (`BLOB_DIR`; S3 can be added behind th
 - Runs next to BunMail with its own PostgreSQL database (or schema), a volume for the blob store (writable by UID 65532; the service refuses to start otherwise) and an rspamd container. Configuration comes from the environment only; see [.env.example](.env.example).
 - TLS: bunmail-mailbox reads the certificate and key files itself (the reverse proxy only does HTTP) and reloads them on renewal.
 - In BunMail: create an admin key for bunmail-mailbox and an `email.received` webhook pointing at its internal URL. BunMail refuses webhook URLs on private addresses by default, so list the mailbox app's host in BunMail's `WEBHOOK_TRUSTED_INTERNAL_HOSTS`; the port stays unpublished.
+- The management API is optional: set `MANAGEMENT_API_SECRET` here and give the same value to the program that calls it, over a private network only.
 - Releases are cut by tagging `vX.Y.Z` after the changie release PR; GoReleaser builds the archives and images (see `.claude/skills/release/SKILL.md`).

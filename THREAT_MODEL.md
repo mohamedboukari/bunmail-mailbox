@@ -13,6 +13,7 @@ What bunmail-mailbox protects, from whom, and how. Update this file in the same 
 | BunMail admin API key | Reads every inbound message in BunMail and creates sending keys: compromise reaches beyond this service |
 | BunMail sending keys, one per device | Let a holder send mail as that user |
 | Webhook signing secret | Lets a holder inject mail into any mailbox |
+| Management API secret | Lets a holder create a device for any user, and so read all mail, or delete users |
 | TLS private key | Lets a holder impersonate the IMAP server |
 | Database credentials | Direct access to every asset above |
 
@@ -45,6 +46,7 @@ What bunmail-mailbox protects, from whom, and how. Update this file in the same 
 | T13 | **Lost mail when the webhook is missed** (service down longer than BunMail's retries) | Periodic catch-up against BunMail's inbound list through the same de-duplicated ingest path; it never moves past a message that could still be stored; BunMail keeps inbound mail until deleted | In place |
 | T14 | **Spam and phishing reaching pilot users** | rspamd scores every new message before the pilot and files likely spam into `Junk`; a failed check delivers to `INBOX` and logs a warning | Planned (M2) |
 | T15 | **A lost device or a removed user keeps sending** as the domain | One sending key per device, shown once and stored nowhere; revoking the device, or disabling or deleting its user, revokes the key in BunMail. While BunMail cannot be reached the command reports it and the service tries again every minute until BunMail confirms | In place |
+| T16 | **Abuse of the management API** (guessing or stealing its secret, or reaching it from elsewhere) | Off by default; own secret of at least 32 characters that must differ from the others, compared in constant time before the body or the path is looked at; 10 wrong ones in a minute refuse that address for a minute; same unpublished port as the webhook; deleting a user needs their address repeated; passwords only in the answer that creates them, never cached or logged; every change is logged | In place |
 
 ## Residual risks
 
@@ -55,6 +57,7 @@ What bunmail-mailbox protects, from whom, and how. Update this file in the same 
 - **Two credentials per device in the MVP** (app password for IMAP, BunMail key for SMTP). A leaked sending key is limited to the user's own address, and is revoked together with the app password.
 - **A revoked device can send for as long as BunMail cannot be reached** by this service, if the device itself still reaches it. An operator who cannot wait revokes the key `Mailbox: <device>` in BunMail's dashboard.
 - **The operator is trusted.** Anyone with host or database access reads all mail; there is no end-to-end encryption.
+- **The management API secret opens every mailbox.** Whoever has it can create a device for any user and read their mail. The port has no encryption, so on a network that others share they could read the secret and new passwords on the way. Keep the API off when nothing uses it, and only share its network with programs you trust. Every device it creates is in the list of the user and in the log.
 - **Webhook replay memory is per process.** Accepted signatures are remembered in memory, so a captured delivery could be replayed once after a restart or against a second instance, within the tolerance window (5 minutes by default). The effect is limited to fetching a message BunMail really holds a second time, and the de-duplication on the inbound id then stores nothing new.
 - **The webhook check depends on the clock.** A host whose clock is off by more than the tolerance refuses every delivery; mail is then picked up by the catch-up poll, later than usual.
 - **An attack from thousands of addresses can still slow down logins.** The lockout counts for each address, and accounts are never locked, because anybody could then lock out a known user. Each new address may cause 10 checks, and 4 run at once, so enough addresses keep them busy and right logins wait or are told to try again later. Sessions that are open go on. Guessing itself is hopeless: an app password has 80 random bits.

@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
-	"strings"
 )
 
 // Environment variables read by LoadBunMail.
@@ -36,7 +35,7 @@ func LoadBunMail(lookup LookupFunc) (BunMail, error) {
 
 	apiKey, keyErr := requiredEnv(lookup, envBunMailAdminKey)
 	if keyErr == nil {
-		keyErr = validateBunMailAPIKey(apiKey)
+		keyErr = validateHeaderSecret(envBunMailAdminKey, apiKey, minBunMailAPIKeyLength)
 	}
 
 	if err := errors.Join(urlErr, keyErr); err != nil {
@@ -62,18 +61,6 @@ func validateBunMailURL(raw string) error {
 	}
 	if parsed.User != nil || parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" {
 		return fmt.Errorf("%s: must not hold credentials, a query or a fragment: %w", envBunMailURL, ErrInvalid)
-	}
-	return nil
-}
-
-// validateBunMailAPIKey checks that the key can be sent in a header.
-func validateBunMailAPIKey(key string) error {
-	if len(key) < minBunMailAPIKeyLength {
-		return fmt.Errorf("%s: must be at least %d characters: %w", envBunMailAdminKey, minBunMailAPIKeyLength, ErrInvalid)
-	}
-	notPrintable := func(r rune) bool { return r <= ' ' || r > '~' }
-	if strings.ContainsFunc(key, notPrintable) {
-		return fmt.Errorf("%s: holds a space or a character that is not ASCII: %w", envBunMailAdminKey, ErrInvalid)
 	}
 	return nil
 }

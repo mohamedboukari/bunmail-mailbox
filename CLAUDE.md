@@ -68,6 +68,7 @@ Ingest (internal/ingest: BunMail webhook → raw fetch → store per user)
 - **Features** (`internal/<feature>/`): one package per feature (`users`, `mailboxes`, `messages`, `ingest`). Business logic sits in `service.go`; SQL sits in `store.go`. See Feature layout below.
 - **IMAP** (`internal/imapserver/`): translates IMAP commands to service calls. No business logic and no SQL here.
 - **BunMail client** (`internal/bunmail/`): the only code that calls BunMail's API. Its own package because both `ingest` and `users` need it, and `ingest` uses `users`.
+- **Management API** (`internal/management/`): HTTP API that manages the accounts, off by default. Thin: it checks the secret and calls the users service, so a rule for accounts belongs in `internal/users/`. Every request is documented in `docs/api.md`.
 - **Middleware** (`internal/middleware/`): request or session context. The lockout after wrong logins is in `internal/users/`, so that every way to log in has it.
 - **Database** (`internal/db/` and `migrations/`): connection pool, migration runner, SQL migrations.
 - **Config** (`internal/config/`): env parsing and validation; the service refuses to boot on a bad value.
@@ -79,9 +80,10 @@ Ingest (internal/ingest: BunMail webhook → raw fetch → store per user)
 ```
 cmd/mailboxd/                   main.go (start, stop), serve.go (wiring), admin.go (account commands)
 internal/
-  config/      config.go, env.go, imap.go, bunmail.go, database.go
+  config/      config.go, env.go, imap.go, bunmail.go, database.go, management.go
   db/          db.go (pool), migrate.go
   users/       service.go, store.go, password.go (argon2id), throttle.go, sending_keys.go, types.go
+  management/  handler.go, guard.go, serialize.go   (HTTP API to manage accounts)
   mailboxes/   service.go, store.go, types.go       (folders, UIDs, flags)
   messages/    service.go, flags.go, expunge.go, copy.go, watch.go, store.go, blobs.go, types.go   (raw bytes, blobs)
   rfc822/      parse.go, header.go, value.go, envelope.go   (finds the parts of a raw message)
