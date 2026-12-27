@@ -99,17 +99,20 @@ func (s *Store) list(ctx context.Context) ([]User, error) {
 	return users, nil
 }
 
-// userID returns the id of the user with this address.
-func (s *Store) userID(ctx context.Context, address string) (int64, error) {
-	var id int64
-	err := s.pool.QueryRow(ctx, "SELECT id FROM users WHERE address = $1", address).Scan(&id)
+// user returns the user with this address.
+func (s *Store) user(ctx context.Context, address string) (User, error) {
+	rows, err := s.pool.Query(ctx, "SELECT "+userColumns+" FROM users WHERE address = $1", address)
+	if err != nil {
+		return User{}, fmt.Errorf("find user: %w", err)
+	}
+	user, err := pgx.CollectExactlyOneRow(rows, pgx.RowToStructByPos[User])
 	if errors.Is(err, pgx.ErrNoRows) {
-		return 0, ErrNoUser
+		return User{}, ErrNoUser
 	}
 	if err != nil {
-		return 0, fmt.Errorf("find user: %w", err)
+		return User{}, fmt.Errorf("find user: %w", err)
 	}
-	return id, nil
+	return user, nil
 }
 
 // setStatus changes the status of a user.
@@ -136,11 +139,79 @@ func (s *Store) delete(ctx context.Context, address string) error {
 	return nil
 }
 
-// addAppPassword stores the hash of a new app password.
-func (s *Store) addAppPassword(ctx context.Context, userID int64, name, label, hash string) error {
-	const insert = "INSERT INTO app_passwords (user_id, name, label, password_hash) VALUES ($1, $2, $3, $4)"
-	if _, err := s.pool.Exec(ctx, insert, userID, name, label, hash); err != nil {
+// addAppPassword stores the hash of a new app password and the id of the key the
+// same device sends with, for a user who is still active.
+func (s *Store) addAppPassword(ctx context.Context, userID int64, name, label, hash, keyID string) error {
+	const insert = `
+		WITH device AS (
+			INSERT INTO app_passwords (user_id, name, label, password_hash)
+			SELECT id, $2, $3, $4 FROM users WHERE id = $1 AND status = 'active'
+			RETURNING id)
+		INSERT INTO sending_keys (bunmail_key_id, app_password_id) SELECT $5, id FROM device`
+	added, err := s.pool.Exec(ctx, insert, userID, name, label, hash, keyID)
+	if err != nil {
 		return fmt.Errorf("insert app password: %w", known(err))
+	}
+	if added.RowsAffected() == 0 {
+		return ErrUserDisabled
+	}
+	return nil
+}
+
+// liveAppPassword returns the id of the app password with this name that is not
+// revoked.
+func (s *Store) liveAppPassword(ctx context.Context, userID int64, name string) (int64, error) {
+	const query = "SELECT id FROM app_passwords WHERE user_id = $1 AND name = $2 AND revoked_at IS NULL"
+	var id int64
+	err := s.pool.QueryRow(ctx, query, userID, name).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, ErrNoAppPassword
+	}
+	if err != nil {
+		return 0, fmt.Errorf("find app password: %w", err)
+	}
+	return id, nil
+}
+
+// replaceSendingKey gives a device another key. The row of the old one stays
+// without a device, which makes it one of unusedSendingKeys.
+func (s *Store) replaceSendingKey(ctx context.Context, appPasswordID int64, keyID string) error {
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "UPDATE sending_keys SET app_password_id = NULL WHERE app_password_id = $1", appPasswordID); err != nil {
+			return fmt.Errorf("release sending key: %w", err)
+		}
+		if _, err := tx.Exec(ctx, "INSERT INTO sending_keys (bunmail_key_id, app_password_id) VALUES ($1, $2)", keyID, appPasswordID); err != nil {
+			return fmt.Errorf("insert sending key: %w", err)
+		}
+		return nil
+	})
+}
+
+// unusedSendingKeys returns the ids of the keys that must stop, oldest first.
+// This is worked out from the devices and users and stored nowhere, so nothing
+// that ends a device can forget its key.
+func (s *Store) unusedSendingKeys(ctx context.Context) ([]string, error) {
+	const query = `
+		SELECT bunmail_key_id FROM sending_keys k
+		WHERE NOT EXISTS (
+			SELECT FROM app_passwords p JOIN users u ON u.id = p.user_id
+			WHERE p.id = k.app_password_id AND p.revoked_at IS NULL AND u.status = 'active')
+		ORDER BY created_at`
+	rows, err := s.pool.Query(ctx, query)
+	if err != nil {
+		return nil, fmt.Errorf("list unused sending keys: %w", err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("list unused sending keys: %w", err)
+	}
+	return ids, nil
+}
+
+// forgetSendingKey removes the row of a revoked key.
+func (s *Store) forgetSendingKey(ctx context.Context, keyID string) error {
+	if _, err := s.pool.Exec(ctx, "DELETE FROM sending_keys WHERE bunmail_key_id = $1", keyID); err != nil {
+		return fmt.Errorf("delete sending key: %w", err)
 	}
 	return nil
 }
@@ -148,8 +219,9 @@ func (s *Store) addAppPassword(ctx context.Context, userID int64, name, label, h
 // appPasswords returns the app passwords of a user, oldest first.
 func (s *Store) appPasswords(ctx context.Context, userID int64) ([]AppPassword, error) {
 	const query = `
-		SELECT name, label, created_at, last_used_at, revoked_at
-		FROM app_passwords WHERE user_id = $1 ORDER BY id`
+		SELECT name, label, created_at, last_used_at, revoked_at,
+			EXISTS (SELECT FROM sending_keys k WHERE k.app_password_id = p.id)
+		FROM app_passwords p WHERE user_id = $1 ORDER BY id`
 	rows, err := s.pool.Query(ctx, query, userID)
 	if err != nil {
 		return nil, fmt.Errorf("list app passwords: %w", err)

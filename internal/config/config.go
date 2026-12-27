@@ -30,7 +30,7 @@ func Load(lookup LookupFunc) (Config, error) {
 	imap, imapErr := loadIMAP(lookup)
 	database, databaseErr := LoadDatabase(lookup)
 	ingest, ingestErr := loadIngest(lookup)
-	bunMail, bunMailErr := loadBunMail(lookup)
+	bunMail, bunMailErr := LoadBunMail(lookup)
 	storage, storageErr := loadStorage(lookup)
 
 	if err := errors.Join(imapErr, databaseErr, ingestErr, bunMailErr, storageErr); err != nil {

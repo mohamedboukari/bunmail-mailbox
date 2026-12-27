@@ -77,7 +77,7 @@ func newSystem(t *testing.T, catchAll string) *system {
 	if err != nil {
 		t.Fatalf("NewDiskBlobs() error = %v", err)
 	}
-	s.service = NewService(client, users.NewService(users.NewStore(pool), nil),
+	s.service = NewService(client, users.NewService(users.NewStore(pool), nil, nil),
 		messages.NewService(messages.NewStore(pool), blobs),
 		Options{QueueSize: 10, CatchAll: catchAll}, slog.New(slog.NewJSONHandler(s.logs, nil)))
 	s.catchUp = NewCatchUp(s.service, client, NewStore(pool), time.Minute)

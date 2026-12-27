@@ -101,7 +101,7 @@ func TestSchemaAppliesOnEmptyDatabase(t *testing.T) {
 
 	pool := newMigratedPool(t)
 
-	tables := []string{"users", "app_passwords", "mailboxes", "message_blobs", "messages", "ingest_state", "ingested_messages"}
+	tables := []string{"users", "app_passwords", "sending_keys", "mailboxes", "message_blobs", "messages", "ingest_state", "ingested_messages"}
 	for _, table := range tables {
 		var exists bool
 		const query = "SELECT EXISTS (SELECT 1 FROM pg_tables WHERE schemaname = 'public' AND tablename = $1)"
@@ -294,6 +294,32 @@ func TestSchemaAppPasswords(t *testing.T) {
 	mustExec(t, pool, "UPDATE app_passwords SET revoked_at = now() WHERE user_id = $1", s.alice)
 	mustExec(t, pool, insert, s.alice, "phone", "cd34")
 	wantSQLError(t, pool, []string{codeUniqueViolation}, insert, s.alice, "laptop", "ab12")
+}
+
+// A device has one key. The row outlives the device, because it is what says
+// that the key still has to be revoked.
+func TestSchemaSendingKeys(t *testing.T) {
+	t.Parallel()
+
+	pool := newMigratedPool(t)
+	s := seedSchema(t, pool)
+
+	mustExec(t, pool, "INSERT INTO app_passwords (user_id, name, label, password_hash) VALUES ($1, 'phone', 'ab12', 'hash'), ($2, 'phone', 'ab12', 'hash')", s.alice, s.bob)
+	const insert = "INSERT INTO sending_keys (bunmail_key_id, app_password_id) SELECT $1, id FROM app_passwords WHERE user_id = $2"
+	mustExec(t, pool, insert, "key_1", s.alice)
+	mustExec(t, pool, insert, "key_2", s.bob)
+	wantSQLError(t, pool, []string{codeUniqueViolation}, insert, "key_3", s.alice)
+	wantSQLError(t, pool, []string{codeUniqueViolation}, "INSERT INTO sending_keys (bunmail_key_id) VALUES ('key_1')")
+	wantSQLError(t, pool, []string{codeCheckViolation}, "INSERT INTO sending_keys (bunmail_key_id) VALUES ('')")
+	wantSQLError(t, pool, []string{codeForeignKeyViolation}, "INSERT INTO sending_keys (bunmail_key_id, app_password_id) VALUES ('key_3', 999999)")
+
+	mustExec(t, pool, "DELETE FROM users WHERE id = $1", s.alice)
+	if got := queryInt(t, pool, "SELECT count(*) FROM sending_keys WHERE bunmail_key_id = 'key_1' AND app_password_id IS NULL"); got != 1 {
+		t.Error("the key of a deleted user is forgotten")
+	}
+	if got := queryInt(t, pool, "SELECT count(*) FROM sending_keys WHERE bunmail_key_id = 'key_2' AND app_password_id IS NOT NULL"); got != 1 {
+		t.Error("the key of the other user has changed")
+	}
 }
 
 func TestSchemaIngestedMessages(t *testing.T) {

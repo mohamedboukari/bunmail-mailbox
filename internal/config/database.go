@@ -16,9 +16,9 @@ type Database struct {
 }
 
 // LoadDatabase reads the database section. It is exported for the commands that
-// manage accounts, which need nothing else. Only the URL form is accepted
-// (postgres://user:password@host:5432/name), not the keyword=value form, so
-// the check below can tell a real connection URL from a stray value.
+// manage accounts, which do not need every section. Only the URL form is
+// accepted (postgres://user:password@host:5432/name), not the keyword=value
+// form, so the check below can tell a real connection URL from a stray value.
 func LoadDatabase(lookup LookupFunc) (Database, error) {
 	raw, err := requiredEnv(lookup, envDatabaseURL)
 	if err != nil {

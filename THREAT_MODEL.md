@@ -11,7 +11,7 @@ What bunmail-mailbox protects, from whom, and how. Update this file in the same 
 | Stored mail (raw messages and metadata) | Private correspondence of every user; the main target |
 | User passwords and app passwords | Give full read access to a mailbox and are often reused elsewhere |
 | BunMail admin API key | Reads every inbound message in BunMail and creates sending keys: compromise reaches beyond this service |
-| Per-user BunMail sending keys | Let a holder send mail as that user |
+| BunMail sending keys, one per device | Let a holder send mail as that user |
 | Webhook signing secret | Lets a holder inject mail into any mailbox |
 | TLS private key | Lets a holder impersonate the IMAP server |
 | Database credentials | Direct access to every asset above |
@@ -40,10 +40,11 @@ What bunmail-mailbox protects, from whom, and how. Update this file in the same 
 | T8 | **Log leaks** (passwords, keys, subjects, bodies or full addresses in logs) | `log/slog` JSON only; never log secrets or content; addresses through `logx.RedactEmail`; config errors name the variable, never the value | Redaction and config rule in place |
 | T9 | **Secret exposure from code or images** | Secrets only from the environment; `.env` and keys gitignored; gitleaks in pre-commit and CI; distroless non-root image with no shell | In place |
 | T10 | **Supply chain** (malicious dependency, action or base image) | No new dependency without approval; govulncheck in CI and pre-push; actions pinned by SHA; Dependabot with a 7 day cooldown; zizmor and CodeQL in CI; base image pinned by digest; signed build provenance on every release | In place |
-| T11 | **Abuse of the BunMail admin key** if the service is compromised | Key held only in the environment, never logged, never sent after a redirect; per-user sending keys restricted to one address, checked on the key BunMail returns; the service never listens on port 25. The key's breadth itself is a residual risk (below) | Partly planned |
+| T11 | **Abuse of the BunMail admin key** if the service is compromised | Key held only in the environment, never logged, never sent after a redirect; sending keys restricted to one address, checked on the key BunMail returns; the service never listens on port 25. The key's breadth itself is a residual risk (below) | In place |
 | T12 | **Misrouting through forged headers** (a sender writes another user's address in `To:` or `Cc:` to land in their mailbox, or a BCC recipient never gets the mail) | Route only by the envelope recipients BunMail accepted (RCPT TO), never by headers; tests with a forged `To:` and a BCC recipient | In place |
 | T13 | **Lost mail when the webhook is missed** (service down longer than BunMail's retries) | Periodic catch-up against BunMail's inbound list through the same de-duplicated ingest path; it never moves past a message that could still be stored; BunMail keeps inbound mail until deleted | In place |
 | T14 | **Spam and phishing reaching pilot users** | rspamd scores every new message before the pilot and files likely spam into `Junk`; a failed check delivers to `INBOX` and logs a warning | Planned (M2) |
+| T15 | **A lost device or a removed user keeps sending** as the domain | One sending key per device, shown once and stored nowhere; revoking the device, or disabling or deleting its user, revokes the key in BunMail. While BunMail cannot be reached the command reports it and the service tries again every minute until BunMail confirms | In place |
 
 ## Residual risks
 
@@ -51,7 +52,8 @@ What bunmail-mailbox protects, from whom, and how. Update this file in the same 
 - **The BunMail admin key is broader than the service needs.** It can read every inbound message in BunMail and create keys, while the service only needs to read mail for its own users and create restricted sending keys. Accepted for now; a narrower key type would have to come from BunMail.
 - **Spam filtering is only as good as rspamd's default rules** until learning from users' `Junk` moves is added, and there is none at all before M2.
 - **Mail is stored unencrypted at rest** in PostgreSQL and the blob directory. Disk or backup theft exposes it; operators should encrypt volumes and backups.
-- **Two credentials per user in the MVP** (app password for IMAP, BunMail key for SMTP). A leaked sending key is limited to the user's own address but must be revoked in BunMail separately.
+- **Two credentials per device in the MVP** (app password for IMAP, BunMail key for SMTP). A leaked sending key is limited to the user's own address, and is revoked together with the app password.
+- **A revoked device can send for as long as BunMail cannot be reached** by this service, if the device itself still reaches it. An operator who cannot wait revokes the key `Mailbox: <device>` in BunMail's dashboard.
 - **The operator is trusted.** Anyone with host or database access reads all mail; there is no end-to-end encryption.
 - **Webhook replay memory is per process.** Accepted signatures are remembered in memory, so a captured delivery could be replayed once after a restart or against a second instance, within the tolerance window (5 minutes by default). The effect is limited to fetching a message BunMail really holds a second time, and the de-duplication on the inbound id then stores nothing new.
 - **The webhook check depends on the clock.** A host whose clock is off by more than the tolerance refuses every delivery; mail is then picked up by the catch-up poll, later than usual.
