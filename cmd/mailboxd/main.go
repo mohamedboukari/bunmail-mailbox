@@ -4,7 +4,7 @@
 // receives BunMail's webhook and stores each message for its recipients. The IMAP server that lets people read it is
 // wired in the next milestone (see docs/plan.md).
 //
-// The commands "user" and "app-password" manage the accounts.
+// The commands "user", "app-password" and "sending-key" manage the accounts.
 package main
 
 import (

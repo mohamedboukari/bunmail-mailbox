@@ -2,6 +2,7 @@ package imapserver
 
 import (
 	"bufio"
+	"context"
 	"crypto/tls"
 	"errors"
 	"io"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/mohamedboukari/bunmail-mailbox/internal/bunmail"
 	"github.com/mohamedboukari/bunmail-mailbox/internal/db"
 	"github.com/mohamedboukari/bunmail-mailbox/internal/db/dbtest"
 	"github.com/mohamedboukari/bunmail-mailbox/internal/mailboxes"
@@ -70,6 +72,15 @@ type testMail struct {
 	passwords map[string]string
 }
 
+// noKeys stands for BunMail, which sending is the business of.
+type noKeys struct{}
+
+func (noKeys) CreateSendingKey(_ context.Context, _, address string) (bunmail.SendingKey, bunmail.Secret, error) {
+	return bunmail.SendingKey{ID: "key_" + address}, "", nil
+}
+
+func (noKeys) RevokeSendingKey(context.Context, string) error { return nil }
+
 // startMail serves two users. Alice has four messages and some folders of her
 // own, Bob has one message and the folder Secret. The files of these messages
 // are missing.
@@ -84,7 +95,7 @@ func startMail(t *testing.T) *testMail {
 		t.Fatalf("migrate: %v", err)
 	}
 	folders := mailboxes.NewService(mailboxes.NewStore(pool))
-	accounts := users.NewService(users.NewStore(pool), folders)
+	accounts := users.NewService(users.NewStore(pool), folders, noKeys{})
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen: %v", err)
@@ -101,12 +112,12 @@ func startMail(t *testing.T) *testMail {
 		if _, err := accounts.Create(t.Context(), address); err != nil {
 			t.Fatalf("create %s: %v", address, err)
 		}
-		password, err := accounts.AddAppPassword(t.Context(), address, "test")
+		credentials, err := accounts.AddAppPassword(t.Context(), address, "test")
 		if err != nil {
 			t.Fatalf("add app password: %v", err)
 		}
-		mail.passwords[address] = password.Reveal()
-		return talk(t, mail.address, address, password.Reveal())
+		mail.passwords[address] = credentials.AppPassword.Reveal()
+		return talk(t, mail.address, address, mail.passwords[address])
 	}
 	mail.alice, mail.bob = logIn("alice@example.com"), logIn("bob@example.com")
 	for _, statement := range []string{

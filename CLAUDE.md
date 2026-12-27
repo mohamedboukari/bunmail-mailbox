@@ -15,7 +15,7 @@ Guidance for AI coding assistants (Claude Code and others) working in this repos
 
 - **Receiving:** BunMail fires the HMAC-signed `email.received` webhook; this service verifies it, fetches the original message with `GET /api/v1/inbound/:id/raw`, and stores it in the `INBOX` of each envelope recipient (RCPT TO) that has a mailbox. A periodic catch-up picks up anything a missed webhook left behind.
 - **Reading:** mail apps connect over IMAP on port 993 (implicit TLS).
-- **Sending:** mail apps send through BunMail's SMTP submission (port 465); this service creates one BunMail API key per user, restricted to their address.
+- **Sending:** mail apps send through BunMail's SMTP submission (port 465); this service creates one BunMail API key per device, restricted to the address of its user.
 
 The full design, data model, IMAP feature phases and milestones are in `docs/plan.md`. Read it before starting any feature.
 
@@ -81,7 +81,7 @@ cmd/mailboxd/                   main.go (start, stop), serve.go (wiring), admin.
 internal/
   config/      config.go, env.go, imap.go, bunmail.go, database.go
   db/          db.go (pool), migrate.go
-  users/       service.go, store.go, password.go (argon2id), types.go
+  users/       service.go, store.go, password.go (argon2id), throttle.go, sending_keys.go, types.go
   mailboxes/   service.go, store.go, types.go       (folders, UIDs, flags)
   messages/    service.go, flags.go, expunge.go, copy.go, watch.go, store.go, blobs.go, types.go   (raw bytes, blobs)
   rfc822/      parse.go, header.go, value.go, envelope.go   (finds the parts of a raw message)

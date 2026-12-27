@@ -22,7 +22,9 @@ type Folders interface {
 type Service struct {
 	store   *Store
 	folders Folders
-	hasher  *hasher
+	// keys is nil for a command that neither creates nor revokes one.
+	keys   SendingKeys
+	hasher *hasher
 	// throttle is asked before and after each check of a password.
 	throttle *throttle
 	// generate makes the label and the secret of a new app password.
@@ -30,8 +32,8 @@ type Service struct {
 }
 
 // NewService returns a Service on store.
-func NewService(store *Store, folders Folders) *Service {
-	return &Service{store: store, folders: folders, hasher: newHasher(argon2.IDKey), throttle: newThrottle(), generate: newAppPassword}
+func NewService(store *Store, folders Folders, keys SendingKeys) *Service {
+	return &Service{store: store, folders: folders, keys: keys, hasher: newHasher(argon2.IDKey), throttle: newThrottle(), generate: newAppPassword}
 }
 
 // Create adds a user with the standard folders. They cannot log in before they
@@ -53,8 +55,10 @@ func (s *Service) List(ctx context.Context) ([]User, error) {
 	return s.store.list(ctx)
 }
 
-// Disable stops the logins of a user. Their mail stays and new mail is still
-// stored. Disabling twice is no error.
+// Disable stops the logins of a user and revokes their sending keys. Their mail
+// stays and new mail is still stored. Disabling twice is no error.
+//
+// The user is disabled also when the error is ErrKeyStillWorks.
 func (s *Service) Disable(ctx context.Context, address string) error {
 	address, err := cleanAddress(address)
 	if err != nil {
@@ -63,10 +67,14 @@ func (s *Service) Disable(ctx context.Context, address string) error {
 	if err := s.store.setStatus(ctx, address, "disabled"); err != nil {
 		return fmt.Errorf("disable user: %w", err)
 	}
+	if err := s.revokeUnusedKeysNow(ctx); err != nil {
+		return fmt.Errorf("disable user: %w", err)
+	}
 	return nil
 }
 
-// Enable lets a disabled user log in again, with the same app passwords.
+// Enable lets a disabled user log in again, with the same app passwords. To
+// send, their devices need RenewSendingKey: BunMail cannot revive a revoked key.
 func (s *Service) Enable(ctx context.Context, address string) error {
 	address, err := cleanAddress(address)
 	if err != nil {
@@ -78,9 +86,11 @@ func (s *Service) Enable(ctx context.Context, address string) error {
 	return nil
 }
 
-// Delete removes a user with their app passwords, folders and messages. It
-// cannot be undone. The files of the messages stay in the blob store, where
-// another user may still need them.
+// Delete removes a user with their app passwords, folders and messages, and
+// revokes their sending keys. It cannot be undone. The files of the messages
+// stay in the blob store, where another user may still need them.
+//
+// The user is deleted also when the error is ErrKeyStillWorks.
 func (s *Service) Delete(ctx context.Context, address string) error {
 	address, err := cleanAddress(address)
 	if err != nil {
@@ -89,43 +99,84 @@ func (s *Service) Delete(ctx context.Context, address string) error {
 	if err := s.store.delete(ctx, address); err != nil {
 		return fmt.Errorf("delete user: %w", err)
 	}
+	if err := s.revokeUnusedKeysNow(ctx); err != nil {
+		return fmt.Errorf("delete user: %w", err)
+	}
 	return nil
 }
 
-// userID finds a user by the address an operator typed.
-func (s *Service) userID(ctx context.Context, address string) (int64, error) {
+// user finds a user by the address an operator typed.
+func (s *Service) user(ctx context.Context, address string) (User, error) {
 	address, err := cleanAddress(address)
 	if err != nil {
-		return 0, err
+		return User{}, err
 	}
-	return s.store.userID(ctx, address)
+	return s.store.user(ctx, address)
 }
 
-// AddAppPassword creates a password for one device and returns it. Only its
-// hash is stored, so this is the one time it can be shown.
-func (s *Service) AddAppPassword(ctx context.Context, address, name string) (bunmail.Secret, error) {
+// activeUser is user for what a disabled user must not get.
+func (s *Service) activeUser(ctx context.Context, address string) (User, error) {
+	user, err := s.user(ctx, address)
+	if err != nil {
+		return User{}, err
+	}
+	if user.Disabled {
+		return User{}, ErrUserDisabled
+	}
+	return user, nil
+}
+
+// AddAppPassword creates both passwords of one device and returns them: the app
+// password it receives with, and a key of its own to send with. Of the first
+// only a hash is stored and of the second only its id in BunMail, so this is the
+// one time they can be shown.
+//
+// It is all or nothing: without BunMail there is no app password either.
+func (s *Service) AddAppPassword(ctx context.Context, address, name string) (Credentials, error) {
 	name, err := cleanName(name)
 	if err != nil {
-		return "", fmt.Errorf("add app password: %w", err)
+		return Credentials{}, fmt.Errorf("add app password: %w", err)
 	}
-	userID, err := s.userID(ctx, address)
+	user, err := s.activeUser(ctx, address)
 	if err != nil {
-		return "", fmt.Errorf("add app password: %w", err)
+		return Credentials{}, fmt.Errorf("add app password: %w", err)
+	}
+	// The database would refuse the name too, but only after BunMail has made a
+	// key for nothing.
+	if _, err := s.store.liveAppPassword(ctx, user.ID, name); err == nil {
+		return Credentials{}, fmt.Errorf("add app password: %w", ErrNameTaken)
+	} else if !errors.Is(err, ErrNoAppPassword) {
+		return Credentials{}, fmt.Errorf("add app password: %w", err)
 	}
 
+	credentials := Credentials{Address: user.Address}
+	credentials.SendingKey, err = s.createSendingKey(ctx, name, user.Address, func(keyID string) error {
+		var err error
+		credentials.AppPassword, err = s.storeAppPassword(ctx, user.ID, name, keyID)
+		return err
+	})
+	if err != nil {
+		return Credentials{}, fmt.Errorf("add app password: %w", err)
+	}
+	return credentials, nil
+}
+
+// storeAppPassword makes an app password and stores its hash with the id of the
+// key the same device sends with.
+func (s *Service) storeAppPassword(ctx context.Context, userID int64, name, keyID string) (bunmail.Secret, error) {
 	for {
 		label, secret := s.generate()
 		hash, err := s.hasher.hash(ctx, secret)
 		if err != nil {
-			return "", fmt.Errorf("add app password: %w", err)
+			return "", err
 		}
-		err = s.store.addAppPassword(ctx, userID, name, label, hash)
+		err = s.store.addAppPassword(ctx, userID, name, label, hash, keyID)
 		if errors.Is(err, errLabelTaken) {
 			// One in a million for each password the user has.
 			continue
 		}
 		if err != nil {
-			return "", fmt.Errorf("add app password: %w", err)
+			return "", err
 		}
 		return bunmail.Secret(formatAppPassword(label, secret)), nil
 	}
@@ -134,24 +185,30 @@ func (s *Service) AddAppPassword(ctx context.Context, address, name string) (bun
 // AppPasswords returns the app passwords of a user, oldest first and revoked
 // ones included.
 func (s *Service) AppPasswords(ctx context.Context, address string) ([]AppPassword, error) {
-	userID, err := s.userID(ctx, address)
+	user, err := s.user(ctx, address)
 	if err != nil {
 		return nil, fmt.Errorf("list app passwords: %w", err)
 	}
-	return s.store.appPasswords(ctx, userID)
+	return s.store.appPasswords(ctx, user.ID)
 }
 
-// RevokeAppPassword stops the live app password with this name from working.
+// RevokeAppPassword stops the live app password with this name from working,
+// and revokes the sending key of that device.
+//
+// The app password is revoked also when the error is ErrKeyStillWorks.
 func (s *Service) RevokeAppPassword(ctx context.Context, address, name string) error {
 	name, err := cleanName(name)
 	if err != nil {
 		return fmt.Errorf("revoke app password: %w", err)
 	}
-	userID, err := s.userID(ctx, address)
+	user, err := s.user(ctx, address)
 	if err != nil {
 		return fmt.Errorf("revoke app password: %w", err)
 	}
-	if err := s.store.revokeAppPassword(ctx, userID, name); err != nil {
+	if err := s.store.revokeAppPassword(ctx, user.ID, name); err != nil {
+		return fmt.Errorf("revoke app password: %w", err)
+	}
+	if err := s.revokeUnusedKeysNow(ctx); err != nil {
 		return fmt.Errorf("revoke app password: %w", err)
 	}
 	return nil

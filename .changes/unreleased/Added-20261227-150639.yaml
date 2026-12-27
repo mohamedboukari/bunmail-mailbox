@@ -1,0 +1,5 @@
+kind: Added
+body: 'Every device gets its own password for sending: `mailboxd app-password add` also creates a BunMail key that may only send as the user, and revoking the device, or disabling or deleting the user, revokes it, also when BunMail is down at that moment. `mailboxd sending-key renew` replaces it. Devices added before this version need that command once.'
+time: 2026-12-27T15:06:39.976014+01:00
+custom:
+    Issue: "14"

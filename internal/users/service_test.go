@@ -35,7 +35,7 @@ func newTestService(t *testing.T) (*Service, *pgxpool.Pool) {
 	if err := db.Migrate(t.Context(), pool, migrations.Files, slog.New(slog.DiscardHandler)); err != nil {
 		t.Fatalf("Migrate() error = %v", err)
 	}
-	return NewService(NewStore(pool), mailboxes.NewService(mailboxes.NewStore(pool))), pool
+	return NewService(NewStore(pool), mailboxes.NewService(mailboxes.NewStore(pool)), &fakeKeys{names: map[string]string{}}), pool
 }
 
 const (
@@ -54,11 +54,11 @@ func addUser(t *testing.T, service *Service, address string) string {
 
 func addPassword(t *testing.T, service *Service, address, name string) string {
 	t.Helper()
-	password, err := service.AddAppPassword(t.Context(), address, name)
+	credentials, err := service.AddAppPassword(t.Context(), address, name)
 	if err != nil {
 		t.Fatalf("AddAppPassword(%s, %s) error = %v", address, name, err)
 	}
-	return password.Reveal()
+	return credentials.AppPassword.Reveal()
 }
 
 func count(t *testing.T, pool *pgxpool.Pool, table string) int {

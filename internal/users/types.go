@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/mohamedboukari/bunmail-mailbox/internal/bunmail"
 )
 
 // Errors a caller can check for with errors.Is.
@@ -30,6 +32,11 @@ var (
 	ErrNameTaken = errors.New("an app password with this name already exists")
 	// ErrNoAppPassword reports a name without a live app password.
 	ErrNoAppPassword = errors.New("no such app password")
+	// ErrUserDisabled reports a new password or key for a disabled user.
+	ErrUserDisabled = errors.New("the user is disabled")
+	// ErrKeyStillWorks reports that a change was made, and that a sending key it
+	// should have stopped is not revoked yet. RevokeUnusedKeys tries again.
+	ErrKeyStillWorks = errors.New("a sending key could not be revoked and still works; the running service tries again every minute")
 )
 
 // LockedError reports a login that was refused, right or wrong, because of too
@@ -66,6 +73,19 @@ type AppPassword struct {
 	LastUsedAt *time.Time
 	// RevokedAt is nil while the password works.
 	RevokedAt *time.Time
+	// CanSend is set while the device has a sending key that is not revoked.
+	CanSend bool
+}
+
+// Credentials are what one device needs to receive and to send. Neither secret
+// can be shown again.
+type Credentials struct {
+	// Address is the user name for receiving.
+	Address string
+	// AppPassword is the password for receiving, over IMAP.
+	AppPassword bunmail.Secret
+	// SendingKey is the password for sending, over BunMail's SMTP.
+	SendingKey bunmail.Secret
 }
 
 // Login is a successful login.

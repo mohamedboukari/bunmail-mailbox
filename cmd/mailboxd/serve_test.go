@@ -109,12 +109,18 @@ func lookupIn(env map[string]string) func(string) (string, bool) {
 	}
 }
 
-// From a missed message and from a signed webhook to rows in the INBOX, a login
-// of a mail app, then a clean stop.
+// From a missed message and from a signed webhook to rows in the INBOX, a key
+// that still has to be revoked, a login of a mail app, then a clean stop.
 func TestServeStoresMail(t *testing.T) {
 	t.Parallel()
 
+	keys, _ := startKeysAPI(t)
+	keys.working["bm_live_old"] = "of a deleted user"
 	bunMail := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/v1/api-keys") {
+			keys.ServeHTTP(w, r)
+			return
+		}
 		if strings.HasSuffix(r.URL.Path, "/raw") {
 			w.Header().Set("Content-Type", "message/rfc822")
 			io.WriteString(w, "Subject: hi\r\n\r\n")
@@ -145,6 +151,9 @@ func TestServeStoresMail(t *testing.T) {
 		INSERT INTO mailboxes (user_id, name, uid_validity) SELECT id, 'INBOX', 1 FROM u`
 	if _, err := conn.Exec(t.Context(), insert); err != nil {
 		t.Fatalf("add user: %v", err)
+	}
+	if _, err := conn.Exec(t.Context(), "INSERT INTO sending_keys (bunmail_key_id) VALUES ('key_old')"); err != nil {
+		t.Fatalf("add key: %v", err)
 	}
 
 	ctx, stop := context.WithCancel(t.Context())
@@ -190,11 +199,16 @@ func TestServeStoresMail(t *testing.T) {
 		})
 	}
 
+	eventually(t, "the old key to be revoked", func() bool { return len(keys.keys()) == 0 })
+
 	var password bytes.Buffer
 	if code := run(t.Context(), []string{"app-password", "add", "alice@example.com", "phone"}, lookupIn(env), &password, &password); code != 0 {
 		t.Fatalf("app-password add = %d: %s", code, password.String())
 	}
 	secret := regexp.MustCompile(`[a-z0-9]{4}(-[a-z0-9]{4})+`).FindString(password.String())
+	if strings.Contains(logs.String(), "bm_live_") {
+		t.Error("the log holds a sending key")
+	}
 	client, err := imapclient.DialTLS(env["IMAP_LISTEN_ADDR"], &imapclient.Options{TLSConfig: &tls.Config{InsecureSkipVerify: true}})
 	if err != nil {
 		t.Fatalf("connect over IMAP: %v", err)

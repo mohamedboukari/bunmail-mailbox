@@ -9,6 +9,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/mohamedboukari/bunmail-mailbox/internal/bunmail"
 	"github.com/mohamedboukari/bunmail-mailbox/internal/config"
 	"github.com/mohamedboukari/bunmail-mailbox/internal/db"
 	"github.com/mohamedboukari/bunmail-mailbox/internal/mailboxes"
@@ -32,20 +33,28 @@ type adminCommand struct {
 	arguments string
 	// count is how many arguments there must be.
 	count int
-	help  string
-	run   func(ctx context.Context, service *users.Service, args []string, out io.Writer) error
+	// bunMail is set for a command that creates or revokes a sending key. The
+	// others work without BunMail's settings.
+	bunMail bool
+	help    string
+	run     func(ctx context.Context, service *users.Service, args []string, out io.Writer) error
 }
 
 var adminCommands = []adminCommand{
-	{[2]string{"user", "add"}, "<address>", 1, "create a user with the standard folders", addUser},
-	{[2]string{"user", "list"}, "", 0, "list the users", listUsers},
-	{[2]string{"user", "disable"}, "<address>", 1, "stop the logins of a user; mail is still stored", disableUser},
-	{[2]string{"user", "enable"}, "<address>", 1, "let a disabled user log in again", enableUser},
-	{[2]string{"user", "delete"}, "<address> --confirm <address>", 3, "delete a user and all their mail, for good", deleteUser},
-	{[2]string{"app-password", "add"}, "<address> <device>", 2, "create the password of one device and show it once", addAppPassword},
-	{[2]string{"app-password", "list"}, "<address>", 1, "list the app passwords of a user", listAppPasswords},
-	{[2]string{"app-password", "revoke"}, "<address> <device>", 2, "stop an app password from working", revokeAppPassword},
+	{[2]string{"user", "add"}, "<address>", 1, false, "create a user with the standard folders", addUser},
+	{[2]string{"user", "list"}, "", 0, false, "list the users", listUsers},
+	{[2]string{"user", "disable"}, "<address>", 1, true, "stop a user from logging in and sending; mail is still stored", disableUser},
+	{[2]string{"user", "enable"}, "<address>", 1, false, "let a disabled user log in again", enableUser},
+	{[2]string{"user", "delete"}, "<address> --confirm <address>", 3, true, "delete a user and all their mail, for good", deleteUser},
+	{[2]string{"app-password", "add"}, "<address> <device>", 2, true, "create the two passwords of one device and show them once", addAppPassword},
+	{[2]string{"app-password", "list"}, "<address>", 1, false, "list the app passwords of a user", listAppPasswords},
+	{[2]string{"app-password", "revoke"}, "<address> <device>", 2, true, "stop a device from logging in and sending", revokeAppPassword},
+	{[2]string{"sending-key", "renew"}, "<address> <device>", 2, true, "give a device a new password for sending and show it once", renewSendingKey},
 }
+
+// sendingUserName is what a mail app sends as the user name next to a sending
+// key. BunMail only looks at the key.
+const sendingUserName = "apikey"
 
 // errOutput reports a result that could not be printed.
 var errOutput = errors.New("the command worked, but its result could not be printed")
@@ -96,10 +105,20 @@ func admin(ctx context.Context, args []string, lookup config.LookupFunc, stdout,
 		return fail(usageExit, "usage: %s", command.synopsis())
 	}
 
-	// Only the database is needed, so nothing else has to be set.
+	// Only what the command needs has to be set.
 	database, err := config.LoadDatabase(lookup)
 	if err != nil {
 		return fail(failureExit, "%v", err)
+	}
+	var keys users.SendingKeys
+	if command.bunMail {
+		settings, err := config.LoadBunMail(lookup)
+		if err != nil {
+			return fail(failureExit, "%v", err)
+		}
+		if keys, err = bunmail.New(settings.URL, settings.APIKey); err != nil {
+			return fail(failureExit, "%v", err)
+		}
 	}
 	connectCtx, cancel := context.WithTimeout(ctx, dbConnectTimeout)
 	defer cancel()
@@ -114,7 +133,7 @@ func admin(ctx context.Context, args []string, lookup config.LookupFunc, stdout,
 		return fail(failureExit, "%v", err)
 	}
 
-	service := users.NewService(users.NewStore(pool), mailboxes.NewService(mailboxes.NewStore(pool)))
+	service := users.NewService(users.NewStore(pool), mailboxes.NewService(mailboxes.NewStore(pool)), keys)
 	if err := command.run(ctx, service, args, stdout); err != nil {
 		return fail(failureExit, "%v", err)
 	}
@@ -129,12 +148,21 @@ func printLine(out io.Writer, format string, values ...any) error {
 	return nil
 }
 
+// printChange prints the result of a change that was made, also when a sending
+// key still has to be revoked. That is still an error, so a script notices.
+func printChange(out io.Writer, err error, format string, values ...any) error {
+	if err != nil && !errors.Is(err, users.ErrKeyStillWorks) {
+		return err
+	}
+	return errors.Join(printLine(out, format, values...), err)
+}
+
 func addUser(ctx context.Context, service *users.Service, args []string, out io.Writer) error {
 	user, err := service.Create(ctx, args[0])
 	if err != nil {
 		return err
 	}
-	return printLine(out, "Created %s.\nThey need a password for each device: mailboxd app-password add %s <device>", user.Address, user.Address)
+	return printLine(out, "Created %s.\nThey need passwords for each device: mailboxd app-password add %s <device>", user.Address, user.Address)
 }
 
 func listUsers(ctx context.Context, service *users.Service, _ []string, out io.Writer) error {
@@ -154,17 +182,15 @@ func listUsers(ctx context.Context, service *users.Service, _ []string, out io.W
 }
 
 func disableUser(ctx context.Context, service *users.Service, args []string, out io.Writer) error {
-	if err := service.Disable(ctx, args[0]); err != nil {
-		return err
-	}
-	return printLine(out, "Disabled %s. Their mail is kept, and new mail is still stored.", args[0])
+	err := service.Disable(ctx, args[0])
+	return printChange(out, err, "Disabled %s. Their mail is kept, and new mail is still stored.", args[0])
 }
 
 func enableUser(ctx context.Context, service *users.Service, args []string, out io.Writer) error {
 	if err := service.Enable(ctx, args[0]); err != nil {
 		return err
 	}
-	return printLine(out, "Enabled %s. Their app passwords work again.", args[0])
+	return printLine(out, "Enabled %s. Their app passwords work again.\nTo send, each device needs a new key: mailboxd sending-key renew %s <device>", args[0], args[0])
 }
 
 // errNotConfirmed reports a delete whose address was not repeated.
@@ -174,18 +200,23 @@ func deleteUser(ctx context.Context, service *users.Service, args []string, out 
 	if args[1] != "--confirm" || !strings.EqualFold(args[0], args[2]) {
 		return errNotConfirmed
 	}
-	if err := service.Delete(ctx, args[0]); err != nil {
-		return err
-	}
-	return printLine(out, "Deleted %s, with their app passwords, folders and messages.\nThe message files stay in BLOB_DIR for now.", args[0])
+	err := service.Delete(ctx, args[0])
+	return printChange(out, err, "Deleted %s, with their app passwords, folders and messages.\nThe message files stay in BLOB_DIR for now.", args[0])
 }
 
 func addAppPassword(ctx context.Context, service *users.Service, args []string, out io.Writer) error {
-	password, err := service.AddAppPassword(ctx, args[0], args[1])
+	credentials, err := service.AddAppPassword(ctx, args[0], args[1])
 	if err != nil {
 		return err
 	}
-	return printLine(out, "%s\nThis is the only time the password is shown. The user name is the email address.", password.Reveal())
+	return printLine(out, `Receiving (IMAP, port 993, SSL/TLS)
+  user name  %s
+  password   %s
+Sending (SMTP, port 465, SSL/TLS)
+  user name  %s
+  password   %s
+This is the only time these passwords are shown.`,
+		credentials.Address, credentials.AppPassword.Reveal(), sendingUserName, credentials.SendingKey.Reveal())
 }
 
 func listAppPasswords(ctx context.Context, service *users.Service, args []string, out io.Writer) error {
@@ -193,19 +224,29 @@ func listAppPasswords(ctx context.Context, service *users.Service, args []string
 	if err != nil {
 		return err
 	}
-	rows := [][]string{{"DEVICE", "STARTS WITH", "CREATED (UTC)", "LAST USED", "REVOKED"}}
+	rows := [][]string{{"DEVICE", "STARTS WITH", "CREATED (UTC)", "LAST USED", "REVOKED", "CAN SEND"}}
 	for i := range list {
 		p := &list[i]
-		rows = append(rows, []string{p.Name, p.Label, formatTime(&p.CreatedAt), formatTime(p.LastUsedAt), formatTime(p.RevokedAt)})
+		canSend := "no"
+		if p.CanSend {
+			canSend = "yes"
+		}
+		rows = append(rows, []string{p.Name, p.Label, formatTime(&p.CreatedAt), formatTime(p.LastUsedAt), formatTime(p.RevokedAt), canSend})
 	}
 	return printTable(out, rows)
 }
 
 func revokeAppPassword(ctx context.Context, service *users.Service, args []string, out io.Writer) error {
-	if err := service.RevokeAppPassword(ctx, args[0], args[1]); err != nil {
-		return err
-	}
-	return printLine(out, "Revoked the app password %q of %s.", args[1], args[0])
+	err := service.RevokeAppPassword(ctx, args[0], args[1])
+	return printChange(out, err, "Revoked the app password %q of %s.", args[1], args[0])
+}
+
+func renewSendingKey(ctx context.Context, service *users.Service, args []string, out io.Writer) error {
+	key, err := service.RenewSendingKey(ctx, args[0], args[1])
+	return printChange(out, err, `Sending (SMTP, port 465, SSL/TLS)
+  user name  %s
+  password   %s
+This is the only time this password is shown. The one for receiving stays the same.`, sendingUserName, key.Reveal())
 }
 
 // formatTime prints a time in UTC to the minute, and a dash for none.

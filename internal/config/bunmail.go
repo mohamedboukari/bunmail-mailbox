@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-// Environment variables read by loadBunMail.
+// Environment variables read by LoadBunMail.
 const (
 	envBunMailURL      = "BUNMAIL_URL"
 	envBunMailAdminKey = "BUNMAIL_API_KEY"
@@ -26,8 +26,9 @@ type BunMail struct {
 	APIKey string
 }
 
-// loadBunMail reads the BunMail section and reports every problem at once.
-func loadBunMail(lookup LookupFunc) (BunMail, error) {
+// LoadBunMail reads the BunMail section and reports every problem at once. It
+// is exported for the commands that manage accounts.
+func LoadBunMail(lookup LookupFunc) (BunMail, error) {
 	baseURL, urlErr := requiredEnv(lookup, envBunMailURL)
 	if urlErr == nil {
 		urlErr = validateBunMailURL(baseURL)

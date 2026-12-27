@@ -51,7 +51,7 @@ internet ── MX (port 25) ─────────────────
 - **Receiving:** BunMail stays the only mail server facing the internet. For each received email, BunMail fires `email.received`; the mailbox app verifies the signature, fetches the raw message (`/raw`), and stores it in the `INBOX` of each **envelope recipient** (RCPT TO) that has a mailbox. Routing never uses the `To:` or `Cc:` headers: the sender writes them, and BCC, aliases and mailing lists only show up in the envelope.
 - **Catch-up:** a webhook can be missed (BunMail retries it 5 times over about 81 minutes, then gives up). A periodic job lists BunMail's inbound mail and ingests anything not stored yet, through the same de-duplicated path. BunMail keeps inbound mail until someone deletes it, so a missed webhook never loses mail (its inbound list has a `since` filter and a cursor for this). It runs at startup and every 5 minutes, and begins with the mail that arrives after the installation: older mail in BunMail is not imported.
 - **Unknown recipients:** BunMail accepts any address on a known domain, so when the mailbox app sees a message it can no longer reject it (a bounce at that point would be backscatter). Mail for an address without a mailbox is ignored and logged; BunMail still keeps it. An optional catch-all user can receive it instead (off by default). A disabled user is not unknown: their mail is stored, so nothing is missing when they are enabled again.
-- **Sending:** mail apps send through BunMail's SMTP submission. The mailbox app creates one BunMail API key per user (restricted to their address), so each person has their own sending credentials (see section 6).
+- **Sending:** mail apps send through BunMail's SMTP submission. The mailbox app creates one BunMail API key per device (restricted to the address of its user), so each device has its own sending credentials (see section 6).
 - **Reading:** mail apps talk IMAP to the mailbox app on port 993.
 
 Why not let the mailbox app receive mail directly from the internet? It would need its own spam defences, TLS on port 25 and DNS checks. BunMail already does all of that.
@@ -75,6 +75,7 @@ go-imap v2 is still in beta (`v2.0.0-beta.10`). We pin the exact version, review
 | ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `users`         | email address, status, created_at (no main password: mail apps only use app passwords, see section 6)                                                            |
 | `app_passwords` | per-device passwords (hashed with argon2id), name, label (first group, not secret, finds the row), last used (mail apps cannot do 2FA)                           |
+| `sending_keys`  | the id of the BunMail key each device sends with, kept until the key is revoked                                                                                  |
 | `mailboxes`     | per user: name (`INBOX`, `Sent`, `Drafts`, `Trash`, `Junk`, `Archive`, custom), SPECIAL-USE flag, UIDVALIDITY, next UID                              |
 | `messages`      | per mailbox: UID, blob id, BunMail inbound id (nullable: mail APPENDed to Sent or Drafts has none; unique per user when set), size, internal date, flags (`\Seen`, `\Answered`, `\Flagged`, `\Deleted`, `\Draft`), MODSEQ |
 | `message_blobs` | sha256 (the key), size, storage key; the bytes themselves live in the blob store                                                                               |
@@ -90,13 +91,13 @@ Notes:
 
 ## 6. Accounts, logins and sending credentials
 
-- An admin creates users with the `mailboxd user` and `mailboxd app-password` commands (an admin page can come later); no open signup.
+- An admin creates users with the `mailboxd user`, `mailboxd app-password` and `mailboxd sending-key` commands (an admin page can come later); no open signup.
 - Each user logs in to IMAP with their address and an **app password** (generated per device, revocable). There is no main account password until a web page needs one.
 - Sending, two options:
-  1. **Simple (MVP):** at user creation, the mailbox app calls BunMail's API to create a key restricted to the user's address, and shows it once as the SMTP password. Two credentials per person (IMAP password, SMTP key).
+  1. **Simple (MVP):** together with each app password, the mailbox app calls BunMail's API to create a key restricted to the user's address, and shows it once as the SMTP password. Two credentials per device (IMAP password, SMTP key). One key per device and not per user, because a key cannot be shown again for a second device.
   2. **Better (phase 2):** the mailbox app runs its own SMTP submission port, checks the user's password, and relays to BunMail with a service key. One password for everything, and the app can store a copy in `Sent` itself.
 
-Two credentials per person and manual server settings are fine for a pilot, but too much for a wider rollout: option 2 and client autoconfig (section 9) land before the mailbox goes beyond the pilot users.
+Two credentials per device and manual server settings are fine for a pilot, but too much for a wider rollout: option 2 and client autoconfig (section 9) land before the mailbox goes beyond the pilot users.
 
 ## 7. IMAP features, by phase
 
@@ -128,7 +129,7 @@ Every phase is tested against Apple Mail (macOS, iOS), Outlook (Windows, macOS, 
 | Setting         | Value                                                                                            |
 | --------------- | ------------------------------------------------------------------------------------------------ |
 | Incoming (IMAP) | `mail.example.com`, port 993, SSL/TLS, email address + app password                            |
-| Outgoing (SMTP) | `mail.example.com`, port 465, SSL/TLS, username `apikey`, password = their sending key (MVP) |
+| Outgoing (SMTP) | `mail.example.com`, port 465, SSL/TLS, username `apikey`, password = its sending key (MVP) |
 
 Before a wider rollout, client autoconfig (Thunderbird autoconfig, an Apple configuration profile, SRV records, and whatever current Outlook still reads) replaces this table for most users.
 
@@ -138,7 +139,7 @@ Before a wider rollout, client autoconfig (Thunderbird autoconfig, an Apple conf
 | - | ----------------- | --------------------------------------------------------------------------------------------------------- | ------------ |
 | 0 | Decisions + spike | Confirm Go + go-imap v2 and the data model; a spike that serves one mailbox to Apple Mail | 1 week       |
 | 1 | Ingest            | Webhook receiver, raw fetch, routing by envelope recipient, store per user, de-duplication, catch-up poll | 1 to 2 weeks |
-| 2 | IMAP MVP          | Section 7 MVP list, users and app passwords, per-user sending keys, spam check (rspamd)                   | 3 weeks      |
+| 2 | IMAP MVP          | Section 7 MVP list, users and app passwords, a sending key per device, spam check (rspamd)                | 3 weeks      |
 | 3 | Pilot             | A few real users on real mail apps; fix client quirks (Outlook alone can take a week)                    | 2 weeks      |
 | 4 | Hardening         | Own SMTP submission port and client autoconfig (before a wider rollout), folders, search, quotas, backups, monitoring | 2+ weeks     |
 

@@ -2,7 +2,7 @@
 
 How bunmail-mailbox is built and how it fits next to BunMail. The full design rationale, IMAP feature phases and milestones are in [docs/plan.md](docs/plan.md); this file describes the structure the code follows.
 
-> **Status:** `cmd/mailboxd` receives mail: it takes BunMail's webhook, looks for mail the webhook missed, and stores each message for its recipients. Accounts and app passwords are managed with the `mailboxd user` and `mailboxd app-password` commands. Mail apps can log in over IMAP, see their folders, read messages and change their flags; deleting them follows. The spam check and `internal/middleware` are planned and land with their milestones.
+> **Status:** `cmd/mailboxd` receives mail: it takes BunMail's webhook, looks for mail the webhook missed, and stores each message for its recipients. Accounts and app passwords are managed with the `mailboxd user`, `mailboxd app-password` and `mailboxd sending-key` commands. Mail apps can log in over IMAP, see their folders, read messages and change their flags; deleting them follows. The spam check and `internal/middleware` are planned and land with their milestones.
 
 ## Components
 
@@ -11,12 +11,12 @@ How bunmail-mailbox is built and how it fits next to BunMail. The full design ra
 | Entry point | `cmd/mailboxd` | Loads config, wires the packages, handles graceful shutdown |
 | Config | `internal/config` | Reads and validates the environment; refuses to boot on a bad value |
 | IMAP server | `internal/imapserver` | Thin adapter over `go-imap/v2`'s `imapserver`: protocol in, service calls out. No SQL, no business logic |
-| Users | `internal/users` | Accounts, app passwords (argon2id), login check and lockout, per-user BunMail sending keys (planned, #14) |
+| Users | `internal/users` | Accounts, app passwords (argon2id), login check and lockout, the BunMail sending key of each device |
 | Mailboxes | `internal/mailboxes` | Folders, SPECIAL-USE, UIDVALIDITY, UID allocation, flags |
 | Messages | `internal/messages` | Metadata, de-duplication, and the blob store: raw RFC 822 bytes on disk named by sha256 (stored byte for byte, shared by every copy) |
 | Message parser | `internal/rfc822` | Finds the header, the parts and the envelope of a raw message. Knows nothing about IMAP or storage |
 | Ingest | `internal/ingest` | BunMail `email.received` webhook and catch-up poll: verify HMAC, fetch raw, spam check (rspamd), store per envelope recipient |
-| BunMail client | `internal/bunmail` | The only code that calls BunMail's API: reads a received message, creates, lists and revokes the per-user sending keys. Used by `ingest` and `users` |
+| BunMail client | `internal/bunmail` | The only code that calls BunMail's API: reads a received message, creates, lists and revokes the sending keys of the devices. Used by `ingest` and `users` |
 | Middleware | `internal/middleware` | Request and session context |
 | Database | `internal/db`, `migrations/` | PostgreSQL pool (`pgx` v5), migration runner, SQL migrations embedded in the binary |
 | Helpers | `internal/logx` | Address redaction, log context |
@@ -125,7 +125,7 @@ Mail apps connect to port 993 (implicit TLS), log in with the address and an app
 
 `internal/users` creates accounts and checks logins. There is no open signup, and no main account password: mail apps only use app passwords, so nothing would check one before there is a web page.
 
-- **The operator manages accounts** with commands of the same binary (`cmd/mailboxd/admin.go`): `mailboxd user add|list|disable|enable|delete` and `mailboxd app-password add|list|revoke`. They only read `DATABASE_URL`, and refuse to work on a database that does not have exactly their migrations: only the service migrates. Results go to the terminal, never to the log.
+- **The operator manages accounts** with commands of the same binary (`cmd/mailboxd/admin.go`): `mailboxd user add|list|disable|enable|delete`, `mailboxd app-password add|list|revoke` and `mailboxd sending-key renew`. They read `DATABASE_URL`, and the settings of BunMail when they create or revoke a sending key, and refuse to work on a database that does not have exactly their migrations: only the service migrates. Results go to the terminal, never to the log.
 - **Creating a user** also creates `INBOX`, `Sent`, `Drafts`, `Trash`, `Junk` and `Archive` (`internal/mailboxes`) in the same transaction, so a user without an `INBOX` never exists.
 - **An app password** has 20 characters in groups of 4 and is made by the service, one per device. It is shown once. Capitals, missing dashes and the letters o, i and l for 0 and 1 are accepted when it is typed.
 - **The first group is a label, not a secret.** It is stored as it is and finds the one row to check, so a login costs one hash however many devices a user has. The other 16 characters are 80 random bits, stored as an argon2id hash (19 MiB, 2 passes, 1 thread) that carries its own costs, so they can be raised later.
@@ -136,11 +136,19 @@ Mail apps connect to port 993 (implicit TLS), log in with the address and an app
 - **The same wrong login counts once** and is refused without a new check for 5 minutes, so a phone that keeps trying a revoked password does not lock the laptop next to it. For the same reason a login that was refused may take up to 5 minutes to work after the user is enabled again.
 - **The counts are in memory**, for at most 10,000 clients. A restart clears them, which is also how an operator unlocks a client early.
 - **The service must see the address of the client.** Behind a TCP proxy all clients share one address, and one of them can lock out all. Docker keeps the address on a published IPv4 port, but IPv6 connections can go through its own proxy and then all look the same: publish the port on IPv4 only (`0.0.0.0:993:993`) and give the mail host no AAAA record, unless the Docker network has IPv6 too.
-- **Disabling** a user stops logins and keeps their mail and app passwords. **Deleting** one removes both for good; the files of the messages stay in the blob store until the sweep (#40).
+- **Disabling** a user stops logins and sending, and keeps their mail and app passwords. **Deleting** one removes both for good; the files of the messages stay in the blob store until the sweep (#40).
 
 ### Sending
 
-Mail apps send through BunMail's SMTP submission (465 or 587), authenticated with a per-user BunMail API key restricted to the user's own address. bunmail-mailbox creates that key at user creation through BunMail's API. Phase 2 may add its own submission port that relays to BunMail (see docs/plan.md, section 6).
+Mail apps send through BunMail's SMTP submission (465 or 587), authenticated with a BunMail API key that is restricted to the user's own address. bunmail-mailbox creates and revokes these keys through BunMail's API (`internal/users/sending_keys.go`). Phase 2 may add its own submission port that relays to BunMail (see docs/plan.md, section 6).
+
+- **One key per device,** made together with its app password and shown with it, once. A key cannot be shown again, so with one key per user every new device would need a new key on all the others. It also lets an operator cut off one lost phone.
+- **Both passwords or none.** The key is made first. When the app password cannot be stored, or BunMail cannot be reached, nothing is left behind: a key that was already made is revoked. If that fails too, or the process ends in between, a key stays in BunMail that nobody has ever seen.
+- **Only the id of a key is stored** (`sending_keys`), never the key. In BunMail it is called `Mailbox: <device>`, without the address, because BunMail logs the names of keys.
+- **What ends a device ends its key:** revoking the app password, renewing the key, and disabling or deleting the user. The change in the database comes first, so receiving stops in any case. Then the command revokes the key in BunMail.
+- **A key that must stop is never forgotten.** When BunMail does not answer within 10 seconds, the command says that the key still works and ends with an error, and the service tries again every minute. Which keys have to go is not a list of its own: it is every key in `sending_keys` without a live app password of an active user. A row is removed only after BunMail has confirmed.
+- **After a user is enabled again** their devices can receive at once, but BunMail cannot revive a revoked key: `mailboxd sending-key renew` gives a device a new one. `mailboxd app-password list` shows which devices can send.
+- **Mail that BunMail has accepted but not yet delivered** when a key is revoked is not sent any more. That is BunMail's rule.
 
 ## Layout
 
@@ -149,7 +157,7 @@ cmd/mailboxd/                   main.go (start, stop), serve.go (wiring), admin.
 internal/
   config/      config.go, env.go, imap.go, bunmail.go, database.go
   db/          db.go (pool), migrate.go
-  users/       service.go, store.go, password.go (argon2id), throttle.go (lockout), types.go
+  users/       service.go, store.go, password.go (argon2id), throttle.go (lockout), sending_keys.go, types.go
   mailboxes/   service.go, store.go, types.go
   messages/    service.go, flags.go (rules for flags), expunge.go, copy.go, watch.go (signals), store.go, blobs.go (raw bytes on disk), types.go
   rfc822/      parse.go (parts), header.go, value.go, envelope.go (raw message -> where its parts are)
@@ -181,6 +189,7 @@ Created by the files in `migrations/`. Every id is a `bigint` identity column un
 | --- | --- | --- |
 | `users` | `id`, `address`, `status` (`active` or `disabled`), `created_at` | `address` unique and stored lowercase |
 | `app_passwords` | `id`, `user_id`, `name`, `label`, `password_hash` (argon2id), `created_at`, `last_used_at`, `revoked_at` | `user_id` references `users`, on delete cascade. Unique (`user_id`, `label`), and (`user_id`, `name`) among the live ones. A revoked password keeps its row and gives its name free |
+| `sending_keys` | `bunmail_key_id` (the primary key), `app_password_id`, `created_at` | `app_password_id` unique, references `app_passwords`, on delete **set null**: the row outlives the device until its key is revoked in BunMail |
 | `mailboxes` | `id`, `user_id`, `name`, `special_use` (`\Sent`, `\Drafts`, `\Trash`, `\Junk`, `\Archive` or null), `uid_validity`, `next_uid`, `highest_modseq`, `created_at` | `user_id` references `users`, on delete cascade. Unique (`user_id`, `name`); INBOX is only stored in capitals, because IMAP treats it as case-insensitive; at most one mailbox per user and special use. `uid_validity` and `next_uid` between 1 and 4294967295 |
 | `message_blobs` | `sha256` (`bytea`, 32 bytes, the primary key), `size`, `storage_key`, `created_at` | `storage_key` unique. The bytes live in the blob store on disk, never decoded or normalised |
 | `messages` | `id`, `user_id`, `mailbox_id`, `uid`, `blob_id`, `bunmail_inbound_id` (null for APPENDed mail), `size`, `internal_date`, `flags` (`text[]`: system flags and keywords), `modseq` | (`mailbox_id`, `user_id`) references `mailboxes`, on delete cascade. `blob_id` references `message_blobs`, on delete **restrict**. Unique (`mailbox_id`, `uid`). Unique (`user_id`, `bunmail_inbound_id`) where the id is not null |

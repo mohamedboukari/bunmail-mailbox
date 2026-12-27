@@ -32,6 +32,10 @@ const ingestQueueSize = 1000
 // long.
 var ingestRetryWaits = []time.Duration{time.Second, 5 * time.Second, 30 * time.Second}
 
+// revokeKeysInterval is how long a sending key may go on working after BunMail
+// can be reached again. ErrKeyStillWorks tells it to the operator.
+const revokeKeysInterval = time.Minute
+
 // imapKeepAlive finds mail apps that went away without a word, which matters
 // when they wait for mail for hours. Go would ask every 15 seconds, and each
 // time wake up a phone.
@@ -61,7 +65,7 @@ func serve(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, logger *
 		return err
 	}
 	mailboxService := mailboxes.NewService(mailboxes.NewStore(pool))
-	userService := users.NewService(users.NewStore(pool), mailboxService)
+	userService := users.NewService(users.NewStore(pool), mailboxService, bunMail)
 	messageService := messages.NewService(messages.NewStore(pool), blobs)
 	imapServer, err := imapserver.NewServer(imapserver.Options{
 		TLSCertFile:         cfg.IMAP.TLSCertFile,
@@ -121,6 +125,7 @@ func serve(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, logger *
 	var work sync.WaitGroup
 	work.Go(func() { ingestService.Run(workCtx) })
 	work.Go(func() { catchUp.Run(workCtx) })
+	work.Go(func() { userService.RevokeUnusedKeys(workCtx, revokeKeysInterval, logger) })
 	imapServed := make(chan error, 1)
 	work.Go(func() { imapServed <- imapServer.Serve(workCtx, imapListener) })
 	served := make(chan error, 1)
