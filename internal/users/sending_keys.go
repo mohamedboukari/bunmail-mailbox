@@ -33,7 +33,7 @@ const (
 func (s *Service) createSendingKey(ctx context.Context, device, address string, keep func(keyID string) error) (bunmail.Secret, error) {
 	key, secret, err := s.keys.CreateSendingKey(ctx, sendingKeyName+device, address)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("%w: %w", ErrNoSendingKey, err)
 	}
 	if err := keep(key.ID); err != nil {
 		// The key exists by now, so this is done even when the caller is gone.
@@ -50,28 +50,37 @@ func (s *Service) createSendingKey(ctx context.Context, device, address string, 
 // The new key is also returned with ErrKeyStillWorks, which is about the old
 // one.
 func (s *Service) RenewSendingKey(ctx context.Context, address, device string) (bunmail.Secret, error) {
-	device, err := cleanName(device)
+	userID, deviceID, err := s.device(ctx, address, device)
 	if err != nil {
 		return "", fmt.Errorf("renew sending key: %w", err)
 	}
-	user, err := s.activeUser(ctx, address)
+	credentials, err := s.RenewDevice(ctx, userID, deviceID)
+	return credentials.SendingKey, err
+}
+
+// RenewDevice is RenewSendingKey for the app password with this id. The
+// credentials hold no app password, because that one stays.
+func (s *Service) RenewDevice(ctx context.Context, userID, appPasswordID int64) (Credentials, error) {
+	user, err := s.activeUser(ctx, userID)
 	if err != nil {
-		return "", fmt.Errorf("renew sending key: %w", err)
+		return Credentials{}, fmt.Errorf("renew sending key: %w", err)
 	}
-	appPasswordID, err := s.store.liveAppPassword(ctx, user.ID, device)
+	device, err := s.store.liveDevice(ctx, userID, appPasswordID)
 	if err != nil {
-		return "", fmt.Errorf("renew sending key: %w", err)
+		return Credentials{}, fmt.Errorf("renew sending key: %w", err)
 	}
-	secret, err := s.createSendingKey(ctx, device, user.Address, func(keyID string) error {
+	credentials := Credentials{Device: device, Address: user.Address}
+	credentials.SendingKey, err = s.createSendingKey(ctx, device.Name, user.Address, func(keyID string) error {
 		return s.store.replaceSendingKey(ctx, appPasswordID, keyID)
 	})
 	if err != nil {
-		return "", fmt.Errorf("renew sending key: %w", err)
+		return Credentials{}, fmt.Errorf("renew sending key: %w", err)
 	}
+	credentials.Device.CanSend = true
 	if err := s.revokeUnusedKeysNow(ctx); err != nil {
-		return secret, fmt.Errorf("renew sending key: %w", err)
+		return credentials, fmt.Errorf("renew sending key: %w", err)
 	}
-	return secret, nil
+	return credentials, nil
 }
 
 // revokeUnusedKeysNow is the attempt that follows a change at once. What it

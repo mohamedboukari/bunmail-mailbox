@@ -31,6 +31,8 @@ docker exec <container> mailboxd app-password revoke alice@example.com phone
 
 `mailboxd sending-key renew <address> <device>` gives a device a new password for sending. A device needs that after its user was disabled and enabled again. `mailboxd -h` lists every command.
 
+Another program can do the same over HTTP: the [management API](docs/api.md) is off until you set `MANAGEMENT_API_SECRET`.
+
 ### Settings for the mail app
 
 | | Server | Port | Security | User name | Password |

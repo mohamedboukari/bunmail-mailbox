@@ -20,6 +20,8 @@ type Config struct {
 	BunMail BunMail
 	// Storage holds the settings of the message store.
 	Storage Storage
+	// Management holds the settings of the management API.
+	Management Management
 }
 
 // Load builds the Config from lookup (os.LookupEnv in production). Every
@@ -32,9 +34,11 @@ func Load(lookup LookupFunc) (Config, error) {
 	ingest, ingestErr := loadIngest(lookup)
 	bunMail, bunMailErr := LoadBunMail(lookup)
 	storage, storageErr := loadStorage(lookup)
+	management, managementErr := loadManagement(lookup)
 
-	if err := errors.Join(imapErr, databaseErr, ingestErr, bunMailErr, storageErr); err != nil {
+	cfg := Config{IMAP: imap, Database: database, Ingest: ingest, BunMail: bunMail, Storage: storage, Management: management}
+	if err := errors.Join(imapErr, databaseErr, ingestErr, bunMailErr, storageErr, managementErr, checkOwnSecret(&cfg)); err != nil {
 		return Config{}, fmt.Errorf("load config: %w", err)
 	}
-	return Config{IMAP: imap, Database: database, Ingest: ingest, BunMail: bunMail, Storage: storage}, nil
+	return cfg, nil
 }

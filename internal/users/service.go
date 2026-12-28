@@ -60,30 +60,44 @@ func (s *Service) List(ctx context.Context) ([]User, error) {
 //
 // The user is disabled also when the error is ErrKeyStillWorks.
 func (s *Service) Disable(ctx context.Context, address string) error {
-	address, err := cleanAddress(address)
+	user, err := s.user(ctx, address)
 	if err != nil {
 		return fmt.Errorf("disable user: %w", err)
 	}
-	if err := s.store.setStatus(ctx, address, "disabled"); err != nil {
-		return fmt.Errorf("disable user: %w", err)
+	_, err = s.DisableID(ctx, user.ID)
+	return err
+}
+
+// DisableID is Disable for the user with this id, and returns them.
+func (s *Service) DisableID(ctx context.Context, userID int64) (User, error) {
+	user, err := s.store.setStatus(ctx, userID, "disabled")
+	if err != nil {
+		return User{}, fmt.Errorf("disable user: %w", err)
 	}
 	if err := s.revokeUnusedKeysNow(ctx); err != nil {
-		return fmt.Errorf("disable user: %w", err)
+		return user, fmt.Errorf("disable user: %w", err)
 	}
-	return nil
+	return user, nil
 }
 
 // Enable lets a disabled user log in again, with the same app passwords. To
 // send, their devices need RenewSendingKey: BunMail cannot revive a revoked key.
 func (s *Service) Enable(ctx context.Context, address string) error {
-	address, err := cleanAddress(address)
+	user, err := s.user(ctx, address)
 	if err != nil {
 		return fmt.Errorf("enable user: %w", err)
 	}
-	if err := s.store.setStatus(ctx, address, "active"); err != nil {
-		return fmt.Errorf("enable user: %w", err)
+	_, err = s.EnableID(ctx, user.ID)
+	return err
+}
+
+// EnableID is Enable for the user with this id, and returns them.
+func (s *Service) EnableID(ctx context.Context, userID int64) (User, error) {
+	user, err := s.store.setStatus(ctx, userID, "active")
+	if err != nil {
+		return User{}, fmt.Errorf("enable user: %w", err)
 	}
-	return nil
+	return user, nil
 }
 
 // Delete removes a user with their app passwords, folders and messages, and
@@ -92,11 +106,24 @@ func (s *Service) Enable(ctx context.Context, address string) error {
 //
 // The user is deleted also when the error is ErrKeyStillWorks.
 func (s *Service) Delete(ctx context.Context, address string) error {
-	address, err := cleanAddress(address)
+	user, err := s.user(ctx, address)
 	if err != nil {
 		return fmt.Errorf("delete user: %w", err)
 	}
-	if err := s.store.delete(ctx, address); err != nil {
+	return s.DeleteID(ctx, user.ID, address)
+}
+
+// DeleteID is Delete for the user with this id. The address has to be theirs,
+// or nothing is deleted: a wrong id must not cost anyone their mail.
+func (s *Service) DeleteID(ctx context.Context, userID int64, address string) error {
+	user, err := s.store.userByID(ctx, userID)
+	if err != nil {
+		return fmt.Errorf("delete user: %w", err)
+	}
+	if address, err := cleanAddress(address); err != nil || address != user.Address {
+		return fmt.Errorf("delete user: %w", ErrNotConfirmed)
+	}
+	if err := s.store.delete(ctx, userID); err != nil {
 		return fmt.Errorf("delete user: %w", err)
 	}
 	if err := s.revokeUnusedKeysNow(ctx); err != nil {
@@ -114,9 +141,9 @@ func (s *Service) user(ctx context.Context, address string) (User, error) {
 	return s.store.user(ctx, address)
 }
 
-// activeUser is user for what a disabled user must not get.
-func (s *Service) activeUser(ctx context.Context, address string) (User, error) {
-	user, err := s.user(ctx, address)
+// activeUser finds a user for what a disabled one must not get.
+func (s *Service) activeUser(ctx context.Context, userID int64) (User, error) {
+	user, err := s.store.userByID(ctx, userID)
 	if err != nil {
 		return User{}, err
 	}
@@ -133,11 +160,20 @@ func (s *Service) activeUser(ctx context.Context, address string) (User, error) 
 //
 // It is all or nothing: without BunMail there is no app password either.
 func (s *Service) AddAppPassword(ctx context.Context, address, name string) (Credentials, error) {
+	user, err := s.user(ctx, address)
+	if err != nil {
+		return Credentials{}, fmt.Errorf("add app password: %w", err)
+	}
+	return s.AddDevice(ctx, user.ID, name)
+}
+
+// AddDevice is AddAppPassword for the user with this id.
+func (s *Service) AddDevice(ctx context.Context, userID int64, name string) (Credentials, error) {
 	name, err := cleanName(name)
 	if err != nil {
 		return Credentials{}, fmt.Errorf("add app password: %w", err)
 	}
-	user, err := s.activeUser(ctx, address)
+	user, err := s.activeUser(ctx, userID)
 	if err != nil {
 		return Credentials{}, fmt.Errorf("add app password: %w", err)
 	}
@@ -152,7 +188,7 @@ func (s *Service) AddAppPassword(ctx context.Context, address, name string) (Cre
 	credentials := Credentials{Address: user.Address}
 	credentials.SendingKey, err = s.createSendingKey(ctx, name, user.Address, func(keyID string) error {
 		var err error
-		credentials.AppPassword, err = s.storeAppPassword(ctx, user.ID, name, keyID)
+		credentials.Device, credentials.AppPassword, err = s.storeAppPassword(ctx, user.ID, name, keyID)
 		return err
 	})
 	if err != nil {
@@ -163,22 +199,22 @@ func (s *Service) AddAppPassword(ctx context.Context, address, name string) (Cre
 
 // storeAppPassword makes an app password and stores its hash with the id of the
 // key the same device sends with.
-func (s *Service) storeAppPassword(ctx context.Context, userID int64, name, keyID string) (bunmail.Secret, error) {
+func (s *Service) storeAppPassword(ctx context.Context, userID int64, name, keyID string) (AppPassword, bunmail.Secret, error) {
 	for {
 		label, secret := s.generate()
 		hash, err := s.hasher.hash(ctx, secret)
 		if err != nil {
-			return "", err
+			return AppPassword{}, "", err
 		}
-		err = s.store.addAppPassword(ctx, userID, name, label, hash, keyID)
+		device, err := s.store.addAppPassword(ctx, userID, name, label, hash, keyID)
 		if errors.Is(err, errLabelTaken) {
 			// One in a million for each password the user has.
 			continue
 		}
 		if err != nil {
-			return "", err
+			return AppPassword{}, "", err
 		}
-		return bunmail.Secret(formatAppPassword(label, secret)), nil
+		return device, bunmail.Secret(formatAppPassword(label, secret)), nil
 	}
 }
 
@@ -192,26 +228,56 @@ func (s *Service) AppPasswords(ctx context.Context, address string) ([]AppPasswo
 	return s.store.appPasswords(ctx, user.ID)
 }
 
+// Devices is AppPasswords for the user with this id.
+func (s *Service) Devices(ctx context.Context, userID int64) ([]AppPassword, error) {
+	// Without this an unknown user would look like one without a device.
+	if _, err := s.store.userByID(ctx, userID); err != nil {
+		return nil, fmt.Errorf("list app passwords: %w", err)
+	}
+	return s.store.appPasswords(ctx, userID)
+}
+
 // RevokeAppPassword stops the live app password with this name from working,
 // and revokes the sending key of that device.
 //
 // The app password is revoked also when the error is ErrKeyStillWorks.
 func (s *Service) RevokeAppPassword(ctx context.Context, address, name string) error {
-	name, err := cleanName(name)
+	userID, deviceID, err := s.device(ctx, address, name)
 	if err != nil {
 		return fmt.Errorf("revoke app password: %w", err)
+	}
+	_, err = s.RevokeDevice(ctx, userID, deviceID)
+	return err
+}
+
+// RevokeDevice is RevokeAppPassword for the app password with this id, and
+// returns its user.
+func (s *Service) RevokeDevice(ctx context.Context, userID, appPasswordID int64) (User, error) {
+	user, err := s.store.userByID(ctx, userID)
+	if err != nil {
+		return User{}, fmt.Errorf("revoke app password: %w", err)
+	}
+	if err := s.store.revokeAppPassword(ctx, userID, appPasswordID); err != nil {
+		return User{}, fmt.Errorf("revoke app password: %w", err)
+	}
+	if err := s.revokeUnusedKeysNow(ctx); err != nil {
+		return user, fmt.Errorf("revoke app password: %w", err)
+	}
+	return user, nil
+}
+
+// device finds the live app password an operator typed the name of.
+func (s *Service) device(ctx context.Context, address, name string) (userID, appPasswordID int64, err error) {
+	name, err = cleanName(name)
+	if err != nil {
+		return 0, 0, err
 	}
 	user, err := s.user(ctx, address)
 	if err != nil {
-		return fmt.Errorf("revoke app password: %w", err)
+		return 0, 0, err
 	}
-	if err := s.store.revokeAppPassword(ctx, user.ID, name); err != nil {
-		return fmt.Errorf("revoke app password: %w", err)
-	}
-	if err := s.revokeUnusedKeysNow(ctx); err != nil {
-		return fmt.Errorf("revoke app password: %w", err)
-	}
-	return nil
+	appPasswordID, err = s.store.liveAppPassword(ctx, user.ID, name)
+	return user.ID, appPasswordID, err
 }
 
 // Authenticate checks a login from client, which is an IPv4 address or an IPv6

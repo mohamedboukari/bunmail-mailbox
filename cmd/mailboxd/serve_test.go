@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/pem"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -20,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -232,6 +234,131 @@ func TestServeStoresMail(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("run() did not return after the stop")
+	}
+}
+
+// The management API in the running service: off without its secret, the same
+// accounts as the commands, and no request that holds up a stop.
+func TestServeManagementAPI(t *testing.T) {
+	t.Parallel()
+
+	const secret = "test-management-secret-not-a-real-one"
+	keys, _ := startKeysAPI(t)
+	hang := make(chan struct{})
+	var hanging atomic.Bool
+	bunMail := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/v1/api-keys") {
+			if hanging.Load() {
+				<-hang
+			}
+			keys.ServeHTTP(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"success":true,"data":[],"pagination":{"nextAfter":null}}`)
+	}))
+	t.Cleanup(bunMail.Close)
+	t.Cleanup(func() { close(hang) })
+	env := testEnv(t, dbtest.NewDatabase(t), bunMail.URL)
+
+	start := func() (logs *syncBuffer, stop func(), exit chan int) {
+		ctx, stop := context.WithCancel(t.Context())
+		t.Cleanup(stop)
+		logs, exit = &syncBuffer{}, make(chan int, 1)
+		go func() { exit <- run(ctx, nil, lookupIn(env), logs, io.Discard) }()
+		eventually(t, "the start", func() bool { return strings.Contains(logs.String(), `"msg":"mailboxd started"`) })
+		return logs, stop, exit
+	}
+	wait := func(exit chan int, logs *syncBuffer) {
+		t.Helper()
+		select {
+		case code := <-exit:
+			if code != 0 {
+				t.Errorf("run() = %d, log: %s", code, logs)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("run() did not return after the stop")
+		}
+	}
+	call := func(method, path, body string) (status int, answer string, err error) {
+		req, err := http.NewRequestWithContext(t.Context(), method, "http://"+env["WEBHOOK_LISTEN_ADDR"]+path, strings.NewReader(body))
+		if err != nil {
+			return 0, "", err
+		}
+		req.Header.Set("Authorization", "Bearer "+secret)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			return 0, "", err
+		}
+		defer resp.Body.Close()
+		data, err := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(data), err
+	}
+
+	logs, stop, exit := start()
+	if status, answer, err := call("GET", "/api/v1/users", ""); err != nil || status != http.StatusNotFound {
+		t.Errorf("without a secret = %d %s, %v, want 404", status, answer, err)
+	}
+	if !strings.Contains(logs.String(), `"management_api":false`) {
+		t.Errorf("log = %s", logs)
+	}
+	stop()
+	wait(exit, logs)
+
+	env["MANAGEMENT_API_SECRET"] = secret
+	logs, stop, exit = start()
+	if !strings.Contains(logs.String(), `"management_api":true`) || strings.Contains(logs.String(), secret) {
+		t.Errorf("log = %s", logs)
+	}
+	if status, answer, err := call("POST", "/api/v1/users", `{"address":"alice@example.com"}`); err != nil || status != http.StatusCreated {
+		t.Fatalf("create a user = %d %s, %v", status, answer, err)
+	}
+	status, answer, err := call("POST", "/api/v1/users/1/devices", `{"name":"phone"}`)
+	if err != nil || status != http.StatusCreated || !strings.Contains(answer, `"password":"bm_live_1"`) {
+		t.Fatalf("create a device = %d %s, %v", status, answer, err)
+	}
+	client, err := imapclient.DialTLS(env["IMAP_LISTEN_ADDR"], &imapclient.Options{TLSConfig: &tls.Config{InsecureSkipVerify: true}})
+	if err != nil {
+		t.Fatalf("connect over IMAP: %v", err)
+	}
+	defer client.Close()
+	if err := client.Login("alice@example.com", regexp.MustCompile(`[a-z0-9]{4}(-[a-z0-9]{4}){4}`).FindString(answer)).Wait(); err != nil {
+		t.Errorf("log in with the password of the answer: %v", err)
+	}
+	var out bytes.Buffer
+	if code := run(t.Context(), []string{"app-password", "list", "alice@example.com"}, lookupIn(env), &out, &out); code != 0 || !strings.Contains(out.String(), "phone") {
+		t.Errorf("app-password list = %d: %s", code, &out)
+	}
+	keys.setDown(true)
+	if status, answer, err := call("POST", "/api/v1/users/1/devices", `{"name":"laptop"}`); err != nil || status != http.StatusBadGateway {
+		t.Errorf("create a device while BunMail is down = %d %s, %v", status, answer, err)
+	}
+	keys.setDown(false)
+
+	// A request that waits for BunMail is under way when the service stops.
+	hanging.Store(true)
+	answered := make(chan string, 1)
+	go func() {
+		status, answer, err := call("POST", "/api/v1/users/1/disable", "")
+		answered <- fmt.Sprint(status, answer, err)
+	}()
+	// The rows change first, and then it asks BunMail.
+	eventually(t, "the user to be disabled", func() bool {
+		var out bytes.Buffer
+		run(t.Context(), []string{"user", "list"}, lookupIn(env), &out, &out)
+		return strings.Contains(out.String(), "disabled")
+	})
+	stopped := time.Now()
+	stop()
+	wait(exit, logs)
+	if took := time.Since(stopped); took > shutdownTimeout {
+		t.Errorf("the stop took %v", took)
+	}
+	if got := <-answered; !strings.Contains(got, `"sendingKeyPending":true`) {
+		t.Errorf("answer during the stop = %s", got)
+	}
+	if text := logs.String(); strings.Contains(text, "bm_live_") || strings.Contains(text, "alice@") || strings.Contains(text, secret) {
+		t.Error("the log holds a secret or an address")
 	}
 }
 
