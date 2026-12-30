@@ -20,10 +20,15 @@ services:
       DATABASE_URL: postgres://mailbox:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@mailbox-db:5432/mailbox?sslmode=disable
       # Go does not see the memory limit below: keep this at about 80% of it.
       GOMEMLIMIT: 100MiB
+      # The spam check. Empty turns it off, see docs/self-hosting.md.
+      RSPAMD_URL: http://rspamd:11333
     mem_limit: 128m
     depends_on:
       mailbox-db:
         condition: service_healthy
+      # Started, not healthy: mail goes on to the inbox while rspamd is down.
+      rspamd:
+        condition: service_started
     networks:
       default:
       # BunMail reaches the webhook at http://mailbox:8080, and this service
@@ -31,6 +36,7 @@ services:
       bunmail:
         aliases:
           - mailbox
+      spam:
     ports:
       # IPv4 only: Docker can hide the address of IPv6 clients, and the lockout
       # after wrong passwords needs it. Never publish 8080: it has no encryption.
@@ -67,13 +73,98 @@ services:
       - no-new-privileges:true
     logging: *default-logging
 
+  # The spam check. It sees each new message, and nothing else: it is not on the
+  # network of the databases.
+  rspamd:
+    image: rspamd/rspamd:4.3.5-0@sha256:e860e7176acffd29966931fa01d8c11d312dd3cb48d55258f1795b1bda279e1b
+    restart: unless-stopped
+    environment:
+      # Score from which a message goes to Junk. rspamd reads it as env.JUNK_SCORE.
+      RSPAMD_JUNK_SCORE: ${JUNK_SCORE:-6}
+    configs:
+      - source: rspamd-worker
+        target: /etc/rspamd/local.d/worker-normal.inc
+      - source: rspamd-actions
+        target: /etc/rspamd/local.d/actions.conf
+      - source: rspamd-logging
+        target: /etc/rspamd/local.d/logging.inc
+      # Learning needs Redis, which is not here yet.
+      - source: rspamd-no-learning
+        target: /etc/rspamd/override.d/statistic.conf
+      # The web interface, and modules that need Redis or only make sense for
+      # mail that is still being received or is being sent.
+      - source: rspamd-off
+        target: /etc/rspamd/local.d/worker-controller.inc
+      - source: rspamd-off
+        target: /etc/rspamd/local.d/worker-proxy.inc
+      - source: rspamd-off
+        target: /etc/rspamd/local.d/greylist.conf
+      - source: rspamd-off
+        target: /etc/rspamd/local.d/ratelimit.conf
+      - source: rspamd-off
+        target: /etc/rspamd/local.d/neural.conf
+      - source: rspamd-off
+        target: /etc/rspamd/local.d/history_redis.conf
+      - source: rspamd-off
+        target: /etc/rspamd/local.d/dkim_signing.conf
+      - source: rspamd-off
+        target: /etc/rspamd/local.d/arc.conf
+    volumes:
+      - rspamd:/var/lib/rspamd
+    networks:
+      - spam
+    healthcheck:
+      # The image has bash, but no curl or wget.
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/11333 && printf 'GET /ping HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q pong <&3"]
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+    # About 120 MB in use, more for a few large messages at once.
+    mem_limit: 320m
+    memswap_limit: 320m
+    # Not read_only: Compose cannot put the configs below into such a container.
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+
 volumes:
   # The messages, one file each. PostgreSQL only has their list.
   blobs:
   pgdata:
+  # What rspamd keeps between starts, such as the downloaded lists.
+  rspamd:
 
 networks:
   # BunMail's own network. Its name is <BunMail's folder>_default.
   bunmail:
     external: true
     name: ${BUNMAIL_NETWORK:-bunmail_default}
+  # Only the mailbox and rspamd. rspamd also reaches the internet, for DNS.
+  spam:
+
+# rspamd's settings. A change here takes effect with:
+# docker compose up -d --force-recreate rspamd
+configs:
+  rspamd-worker:
+    content: |
+      count = 1;
+      # Never read a file that a request names: the message comes in the request.
+      allow_file_and_shm_inputs = false;
+  rspamd-actions:
+    # The mail is already received, so it is never refused or delayed: a score
+    # from JUNK_SCORE on means Junk.
+    content: |
+      add_header = {= env.JUNK_SCORE =};
+      greylist = null;
+  rspamd-logging:
+    # No addresses or message ids at this level.
+    content: |
+      level = "warning";
+  rspamd-no-learning:
+    content: |
+      classifier {}
+  rspamd-off:
+    content: |-
+      enabled = false;

@@ -47,3 +47,19 @@ updates:
     commit-message:
       prefix: build
       include: scope
+
+  # The images of docker-compose.yml. PostgreSQL stays on its major version: a
+  # newer one cannot read the files of the old one.
+  - package-ecosystem: docker-compose
+    directory: /
+    schedule:
+      interval: weekly
+    # Let a fresh release age a week before proposing it (supply-chain safety).
+    cooldown:
+      default-days: 7
+    ignore:
+      - dependency-name: postgres
+        update-types: ['version-update:semver-major']
+    commit-message:
+      prefix: build
+      include: scope

@@ -34,6 +34,10 @@ const ingestQueueSize = 1000
 // long.
 var ingestRetryWaits = []time.Duration{time.Second, 5 * time.Second, 30 * time.Second}
 
+// spamRetryWait is the pause before a failed spam check is tried once more.
+// rspamd needs a few seconds to start.
+const spamRetryWait = 10 * time.Second
+
 // revokeKeysInterval is how long a sending key may go on working after BunMail
 // can be reached again. ErrKeyStillWorks tells it to the operator.
 const revokeKeysInterval = time.Minute
@@ -94,10 +98,11 @@ func serve(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, logger *
 		userService,
 		messageService,
 		ingest.Options{
-			QueueSize:  ingestQueueSize,
-			CatchAll:   cfg.Ingest.CatchAllAddress,
-			RetryWaits: ingestRetryWaits,
-			SpamFilter: spamFilter,
+			QueueSize:     ingestQueueSize,
+			CatchAll:      cfg.Ingest.CatchAllAddress,
+			RetryWaits:    ingestRetryWaits,
+			SpamFilter:    spamFilter,
+			SpamRetryWait: spamRetryWait,
 		},
 		logger,
 	)

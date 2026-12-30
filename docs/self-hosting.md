@@ -2,17 +2,17 @@
 
 This page installs bunmail-mailbox next to [BunMail](https://github.com/mohamedboukari/bunmail) on one Linux server, with Docker Compose. At the end, a person on your domain can receive, read and send mail in their usual mail app.
 
-> **This is an early version.** There is **no spam check yet** ([#21](https://github.com/mohamedboukari/bunmail-mailbox/issues/21)): everything BunMail accepts lands in the inbox. There are no storage limits per user either ([#18](https://github.com/mohamedboukari/bunmail-mailbox/issues/18)). Start with a few people, and make backups.
+> **This is an early version.** There are no storage limits per user yet ([#18](https://github.com/mohamedboukari/bunmail-mailbox/issues/18)). Start with a few people, and make backups.
 
 In the examples the domain is `example.com`, the mail host is `mail.example.com`, BunMail is in the folder `bunmail`, and bunmail-mailbox goes to `/opt/bunmail-mailbox`. Run the commands as root, or with `sudo`.
 
 ## What you need
 
-- **BunMail 0.15.0 or later**, installed with its own Docker Compose file on the same server. Its [self-hosting guide](https://github.com/mohamedboukari/bunmail/blob/main/docs/self-hosting.md) explains how.
+- **BunMail 0.15.0 or later**, a version after 0.15.0 for the full [spam check](#spam-check), installed with its own Docker Compose file on the same server. Its [self-hosting guide](https://github.com/mohamedboukari/bunmail/blob/main/docs/self-hosting.md) explains how.
 - **Docker** with Compose 2.24.4 or later (`docker compose version`).
-- **About 200 MB of free memory**: at most 128 MB for bunmail-mailbox, the rest for its PostgreSQL. And enough disk for the mail.
+- **About 500 MB of free memory**: at most 128 MB for bunmail-mailbox, at most 320 MB for the spam check (usually about 120 MB), the rest for PostgreSQL. Without the spam check, 200 MB are enough. And enough disk for the mail, plus 350 MB for the image of the spam check.
 - **A TLS certificate** for `mail.example.com`, from a public authority such as Let's Encrypt. If Caddy or certbot already makes one for BunMail, use that one.
-- **An A record** for `mail.example.com`, and **no AAAA record**. Docker can hide the addresses of IPv6 clients, and then one person who types a wrong password too often locks everybody out.
+- **An A record** for `mail.example.com`, and **no AAAA record**. Docker can hide the addresses of IPv6 clients. Then one person who types a wrong password too often locks everybody out, and the spam check does not know who sent a message.
 
 ## 1. Prepare BunMail
 
@@ -170,6 +170,52 @@ Put `docker compose exec mailbox` in front of each:
 
 Another program can do the same over the [management API](api.md), which is off by default.
 
+## Spam check
+
+[rspamd](https://rspamd.com) scores every new message, and likely spam goes to the **Junk** folder. Nothing is refused or deleted. There is nothing to set up. Mail that was stored before is not checked.
+
+To test it, send a mail with this line in the text from another provider. Every spam filter knows it, so your provider may refuse to send it:
+
+```text
+XJS*C4JDBQADN1.NSBN3*2IDNEN*GTUBE-STANDARD-ANTI-UBE-TEST-EMAIL*C.34X
+```
+
+It arrives in Junk, and `docker compose logs mailbox` shows `"junk":true` with the score and the names of the rules.
+
+**Too much or too little in Junk?** A message goes there from a score of 6. Set another score in `.env`, for example `JUNK_SCORE=8` for less in Junk or `JUNK_SCORE=4` for more, and run `docker compose up -d`. Use a number from 3 to 15: with anything else, only mail with a score of 15 goes to Junk.
+
+**When rspamd is down**, mail is not held back: it goes to the inbox, with the warning `spam check failed` in the log.
+
+**With BunMail 0.15.0** only the content of a message is checked, because that version does not say which server sent it. The log has a warning about it. Update BunMail when a newer version is out.
+
+**What leaves your server.** rspamd asks public lists on the internet about each message: about the address of the sending server, the domains of the links, and hashes of the email addresses. It also sends a fingerprint of the text to rspamd.com. The text itself is never sent. To turn this off, add this to `docker-compose.override.yml` and run `docker compose up -d`. Less spam is found then.
+
+```yaml
+services:
+  rspamd:
+    configs:
+      - source: rspamd-off
+        target: /etc/rspamd/local.d/rbl.conf
+      - source: rspamd-off
+        target: /etc/rspamd/local.d/fuzzy_check.conf
+      - source: rspamd-off
+        target: /etc/rspamd/local.d/asn.conf
+```
+
+**The lists may refuse you.** Spamhaus and others do not answer a server that uses a public DNS resolver, such as 8.8.8.8 or 1.1.1.1. The other rules still work. For the best result, use the resolver of your provider or your own.
+
+**To run without the spam check**, for example on a small server, save this as `docker-compose.override.yml` and run `docker compose up -d --remove-orphans`:
+
+```yaml
+services:
+  mailbox:
+    depends_on:
+      rspamd: !reset null
+    environment:
+      RSPAMD_URL: ""
+  rspamd: !reset null
+```
+
 ## Backup
 
 A backup has three parts: the database, the messages and `.env`. Keep the order, so that every message in the database is also in the second file. The service can keep running.
@@ -213,7 +259,7 @@ If BunMail is new too and not restored from its own backup, its admin key and we
 
 1. Read the notes of the [releases](https://github.com/mohamedboukari/bunmail-mailbox/releases) since your version.
 2. Make a [backup](#backup).
-3. Set the new `MAILBOX_VERSION` in `.env`, and download `docker-compose.yml` again as in step 2 if the notes say so.
+3. Set the new `MAILBOX_VERSION` in `.env`, and download `docker-compose.yml` again as in step 2 if the notes say so. The spam check came after 0.1.0 and needs the new file.
 4. Load it:
 
    ```bash
@@ -273,6 +319,8 @@ For a backup, run `docker compose exec -T db pg_dump -U mailbox -Fc mailbox` in 
 | `database unavailable` with `password authentication failed` | `POSTGRES_PASSWORD` was changed after the first start. Put the old one back |
 | `WEBHOOK_URL_BLOCKED` in step 5 | `WEBHOOK_TRUSTED_INTERNAL_HOSTS=mailbox:8080` is missing in BunMail's `.env`, BunMail was not restarted after it, bunmail-mailbox is not running, or the key is not an admin key |
 | `webhook request rejected` with `signature does not match` | `BUNMAIL_WEBHOOK_SECRET` is not the secret of this webhook. No mail is lost, it arrives a few minutes later |
+| `spam check failed, the message goes to the inbox` | rspamd is not running or too slow. `docker compose ps` and `docker compose logs rspamd` show more |
+| `rspamd` restarts again and again | the server has too little memory. [Run without the spam check](#spam-check), or add memory |
 | Mail arrives, but only after some minutes | the webhook does not work and the regular check collects the mail. In BunMail's dashboard, open **Webhooks** and then **Deliveries** to see why |
 | No mail arrives at all | look for the mail in BunMail's dashboard under **Inbound**. If it is not there, the problem is BunMail's port 25 or the MX record. If it is, check that its address has a user: `mailboxd user list` |
 | The app can read but not send | the password for sending is not the one for receiving, and the user name is `apikey` |
