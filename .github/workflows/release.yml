@@ -70,3 +70,17 @@ jobs:
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-checksums: ./dist/digests.txt
+
+      # Last, so a difference never stops the attestations. $(...) drops the
+      # newlines at the end, which GitHub and GoReleaser may change.
+      - name: Check the published release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |-
+          notes=".changes/${GITHUB_REF_NAME#v}.md"
+          expected="$(cat "$RUNNER_TEMP/release-notes.md")"
+          published="$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json body --jq .body | tr -d '\r')"
+          if ! diff <(echo "$expected") <(echo "$published"); then
+            echo "::error::The release has other notes than $notes. Repair it with: gh release edit $GITHUB_REF_NAME --notes-file $notes"
+            exit 1
+          fi
