@@ -8,7 +8,7 @@ In the examples the domain is `example.com`, the mail host is `mail.example.com`
 
 ## What you need
 
-- **BunMail 0.15.0 or later**, a version after 0.15.0 for the full [spam check](#spam-check), installed with its own Docker Compose file on the same server. Its [self-hosting guide](https://github.com/mohamedboukari/bunmail/blob/main/docs/self-hosting.md) explains how.
+- **BunMail 0.16.0 or later**, installed with its own Docker Compose file on the same server. Its [self-hosting guide](https://github.com/mohamedboukari/bunmail/blob/main/docs/self-hosting.md) explains how.
 - **Docker** with Compose 2.24.4 or later (`docker compose version`).
 - **About 500 MB of free memory**: at most 128 MB for bunmail-mailbox, at most 320 MB for the spam check (usually about 120 MB), the rest for PostgreSQL. Without the spam check, 200 MB are enough. And enough disk for the mail, plus 350 MB for the image of the spam check.
 - **A TLS certificate** for `mail.example.com`, from a public authority such as Let's Encrypt. If Caddy or certbot already makes one for BunMail, use that one.
@@ -36,7 +36,7 @@ Your domain has to receive and send with BunMail first. In BunMail:
 
 ```bash
 mkdir -p /opt/bunmail-mailbox/tls && cd /opt/bunmail-mailbox
-VERSION=0.1.0   # the newest one on https://github.com/mohamedboukari/bunmail-mailbox/releases
+VERSION=0.2.0   # the newest one on https://github.com/mohamedboukari/bunmail-mailbox/releases
 curl -fsSLO "https://raw.githubusercontent.com/mohamedboukari/bunmail-mailbox/v$VERSION/docker-compose.yml"
 curl -fsSL "https://raw.githubusercontent.com/mohamedboukari/bunmail-mailbox/v$VERSION/.env.example" -o .env
 chmod 600 .env
@@ -46,7 +46,7 @@ Open `.env` and set these. Everything else can stay as it is, the comments expla
 
 | Setting | Value |
 | --- | --- |
-| `MAILBOX_VERSION` | the version from above, for example `0.1.0` |
+| `MAILBOX_VERSION` | the version from above, for example `0.2.0` |
 | `POSTGRES_PASSWORD` | the output of `openssl rand -hex 24` |
 | `BUNMAIL_WEBHOOK_SECRET` | for now, the output of `openssl rand -hex 32`. Step 5 replaces it |
 | `BUNMAIL_API_KEY` | the admin key from step 1 |
@@ -186,7 +186,7 @@ It arrives in Junk, and `docker compose logs mailbox` shows `"junk":true` with t
 
 **When rspamd is down**, mail is not held back: it goes to the inbox, with the warning `spam check failed` in the log.
 
-**With BunMail 0.15.0** only the content of a message is checked, because that version does not say which server sent it. The log has a warning about it. Update BunMail when a newer version is out.
+**With BunMail 0.15.0** only the content of a message is checked, because that version does not say which server sent it. The log has a warning about it. Update BunMail to 0.16.0 or later.
 
 **What leaves your server.** rspamd asks public lists on the internet about each message: about the address of the sending server, the domains of the links, and hashes of the email addresses. It also sends a fingerprint of the text to rspamd.com. The text itself is never sent. To turn this off, add this to `docker-compose.override.yml` and run `docker compose up -d`. Less spam is found then.
 
@@ -259,7 +259,7 @@ If BunMail is new too and not restored from its own backup, its admin key and we
 
 1. Read the notes of the [releases](https://github.com/mohamedboukari/bunmail-mailbox/releases) since your version.
 2. Make a [backup](#backup).
-3. Set the new `MAILBOX_VERSION` in `.env`, and download `docker-compose.yml` again as in step 2 if the notes say so. The spam check came after 0.1.0 and needs the new file.
+3. Set the new `MAILBOX_VERSION` in `.env`, and download `docker-compose.yml` again as in step 2 if the notes say so. Coming from 0.1.0 you need the new file, for the spam check.
 4. Load it:
 
    ```bash
