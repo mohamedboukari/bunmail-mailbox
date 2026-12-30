@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/mohamedboukari/bunmail-mailbox/internal/bunmail"
@@ -54,6 +55,8 @@ type Options struct {
 	// SpamFilter says which messages go to Junk. Nil means that all of them go
 	// to the INBOX.
 	SpamFilter SpamFilter
+	// SpamRetryWait is the pause before a failed spam check is tried once more.
+	SpamRetryWait time.Duration
 }
 
 // Service stores each message BunMail received in the INBOX of its envelope
@@ -73,6 +76,9 @@ type Service struct {
 	queue    chan string
 	// senderUnknown makes the warning about an old BunMail appear once.
 	senderUnknown sync.Once
+	// spamFilterDown is set while the spam filter does not answer, so that only
+	// the first message waits for it. The worker and CatchUp both use it.
+	spamFilterDown atomic.Bool
 }
 
 // NewService returns a Service. Nothing is stored until Run is called.
@@ -141,12 +147,17 @@ func (s *Service) withRetries(ctx context.Context, logger *slog.Logger, work fun
 		wait := retryWait(err, s.options.RetryWaits[attempts-1])
 		logger.WarnContext(ctx, "ingest failed, will retry",
 			"attempt", attempts, "retry_in_ms", wait.Milliseconds(), "error", err)
-		timer := time.NewTimer(wait)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-		case <-timer.C:
-		}
+		pause(ctx, wait)
+	}
+}
+
+// pause waits, but not longer than ctx.
+func pause(ctx context.Context, wait time.Duration) {
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+	case <-timer.C:
 	}
 }
 
@@ -275,7 +286,7 @@ func (s *Service) checkSpam(ctx context.Context, message *bunmail.Message, raw [
 	}
 
 	started := time.Now()
-	verdict, err := s.options.SpamFilter.Check(ctx, &spam.Message{
+	verdict, err := s.askSpamFilter(ctx, &spam.Message{
 		ID:           message.ID,
 		Raw:          raw,
 		RemoteIP:     message.RemoteIP,
@@ -292,6 +303,23 @@ func (s *Service) checkSpam(ctx context.Context, message *bunmail.Message, raw [
 	s.logger.WarnContext(ctx, "spam check failed, the message goes to the inbox",
 		"inbound_email_id", message.ID, "duration_ms", time.Since(started).Milliseconds(), "error", err)
 	return nil, nil //nolint:nilnil // no opinion is an ordinary result, as described above
+}
+
+// askSpamFilter tries a failed check once more after a pause, so that a restart
+// of the spam filter does not let spam through. While the filter stays down the
+// next messages do not wait for it.
+func (s *Service) askSpamFilter(ctx context.Context, message *spam.Message) (spam.Verdict, error) {
+	verdict, err := s.options.SpamFilter.Check(ctx, message)
+	if err != nil && ctx.Err() == nil && !s.spamFilterDown.Load() {
+		s.logger.WarnContext(ctx, "spam check failed, will retry once",
+			"inbound_email_id", message.ID, "retry_in_ms", s.options.SpamRetryWait.Milliseconds(), "error", err)
+		pause(ctx, s.options.SpamRetryWait)
+		verdict, err = s.options.SpamFilter.Check(ctx, message)
+	}
+	if ctx.Err() == nil {
+		s.spamFilterDown.Store(err != nil)
+	}
+	return verdict, err
 }
 
 // logDelivery logs the outcome of a message that needs no other attempt.

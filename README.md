@@ -2,7 +2,7 @@
 
 Personal, self-hosted mailboxes for every address on your domain, readable in any mail app (Apple Mail, Outlook, Thunderbird, the Gmail and Outlook phone apps), built on top of [BunMail](https://github.com/mohamedboukari/bunmail).
 
-> **Status: early version.** It works from end to end: people receive, read, organise and send mail in their own mail app, with a password per device. Apple Mail and the Gmail app on Android work with it; a list of tested apps is still to come. **There is no spam check yet.** The design is in [docs/plan.md](docs/plan.md) and the work is tracked in the [issues](https://github.com/mohamedboukari/bunmail-mailbox/issues).
+> **Status: early version.** It works from end to end: people receive, read, organise and send mail in their own mail app, with a password per device. Apple Mail and the Gmail app on Android work with it; a list of tested apps is still to come. The design is in [docs/plan.md](docs/plan.md) and the work is tracked in the [issues](https://github.com/mohamedboukari/bunmail-mailbox/issues).
 
 ## How it fits with BunMail
 
@@ -57,10 +57,11 @@ The two passwords are different. Many mail apps fill in the first one for both, 
 - A private mailbox per address, with Inbox, Sent, Drafts, Trash, Junk and Archive
 - IMAP over TLS with push (IDLE)
 - App passwords per device, revocable
+- Spam check with [rspamd](https://rspamd.com): likely spam goes to Junk
 - Sending through BunMail's SMTP submission, with credentials per device
 - Self-hosted next to BunMail with Docker, no per-seat cost
 
-Planned next: a spam check, storage limits per user, own folders, and search in the text of messages. See the [issues](https://github.com/mohamedboukari/bunmail-mailbox/issues).
+Planned next: storage limits per user, own folders, and search in the text of messages. See the [issues](https://github.com/mohamedboukari/bunmail-mailbox/issues).
 
 ## Contributing
 

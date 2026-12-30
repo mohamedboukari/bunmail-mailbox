@@ -1,0 +1,5 @@
+kind: Added
+body: The Compose file starts rspamd, so the spam check is on by default. It needs up to 320 MB more memory. **To update, download `docker-compose.yml` again.** The [guide](https://github.com/mohamedboukari/bunmail-mailbox/blob/main/docs/self-hosting.md#spam-check) shows how to change the limit for Junk, what leaves the server, and how to turn it off.
+time: 2026-12-30T15:59:49.262906+01:00
+custom:
+    Issue: "21"

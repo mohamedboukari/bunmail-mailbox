@@ -51,7 +51,7 @@ A periodic catch-up job lists BunMail's inbound mail and runs steps 3 to 6 for a
 
 `internal/spam` sends each new message once, whoever its recipients are, to `POST /checkv2` of an rspamd scan worker. rspamd decides with its own limits, and the actions `add header`, `rewrite subject`, `reject`, `quarantine` and `discard` mean `Junk`. Nothing is refused or deleted: BunMail has accepted the message already. The score is kept in `messages.spam_score`, and the log has it with the names of the rules, never their details, because those quote the message.
 
-- **No answer means `INBOX`** and a warning: rspamd is down, slower than 10 seconds or answers something else. Only a stop of the service during the check leaves the message for the next start.
+- **No answer means `INBOX`** and a warning: rspamd is down, slower than 10 seconds or answers something else. The first failed check is tried once more after 10 seconds, so a restart of rspamd lets no spam through; while it stays down, the next messages do not wait. Only a stop of the service during the check leaves the message for the next start.
 - **The sender comes from BunMail**, which returns the address, the HELO name and MAIL FROM of the connection. rspamd would otherwise take an address from the `Received` headers, and the sender writes those. When BunMail has none, rspamd is told `127.0.0.1`: it then skips the checks of the sender and only looks at the content.
 - **Mail apps are not checked:** what they store with `APPEND` is the user's own.
 
@@ -241,10 +241,11 @@ The blob store is a directory on a volume (`BLOB_DIR`; S3 can be added behind th
 ## Deployment
 
 - One static binary (`CGO_ENABLED=0`, `-trimpath`) in a distroless `static` image running as non-root (UID 65532), published to `ghcr.io/mohamedboukari/bunmail-mailbox` for linux/amd64 and linux/arm64 with build provenance attestations.
-- [docker-compose.yml](docker-compose.yml) runs it next to BunMail with its own PostgreSQL, a volume for the blob store and BunMail's network; the steps are in [docs/self-hosting.md](docs/self-hosting.md). An rspamd container follows with the spam check (#21). The blob store has to be writable by UID 65532, or the service refuses to start: the image has the directory with that owner, and a new Docker volume takes it over. Configuration comes from the environment only; see [.env.example](.env.example).
+- [docker-compose.yml](docker-compose.yml) runs it next to BunMail with its own PostgreSQL, a volume for the blob store and BunMail's network; the steps are in [docs/self-hosting.md](docs/self-hosting.md). The blob store has to be writable by UID 65532, or the service refuses to start: the image has the directory with that owner, and a new Docker volume takes it over. Configuration comes from the environment only; see [.env.example](.env.example).
 - TLS: bunmail-mailbox reads the certificate and key files itself (the reverse proxy only does HTTP) and reloads them on renewal.
 - In BunMail: create an admin key for bunmail-mailbox and an `email.received` webhook pointing at its internal URL. BunMail refuses webhook URLs on private addresses by default, so list the mailbox app's host in BunMail's `WEBHOOK_TRUSTED_INTERNAL_HOSTS`; the port stays unpublished.
-- **Its database is called `mailbox-db`, not `db`.** The service is on two networks, and `db` is BunMail's PostgreSQL on the other one.
+- **rspamd** runs from the same file, on a network with the service only, so it cannot reach a database. Its settings are inline `configs` there: one scan worker, no web interface, no learning (that needs Redis), and no reading of files that a request names. `depends_on` waits for its start and not for its health, because mail must arrive without it.
+- **Its database is called `mailbox-db`, not `db`.** The service is on three networks, and `db` is BunMail's PostgreSQL on the other one.
 - **A restore changes `uid_validity`** of every folder, because UIDs given out after the backup are given out again. Mail that arrived after the backup returns with the catch-up, whose position is in the database.
 - The management API is optional: set `MANAGEMENT_API_SECRET` here and give the same value to the program that calls it, over a private network only.
 - Releases are cut by tagging `vX.Y.Z` after the changie release PR; GoReleaser builds the archives and images (see `.claude/skills/release/SKILL.md`).

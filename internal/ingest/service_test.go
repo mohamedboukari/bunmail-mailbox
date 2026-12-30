@@ -216,6 +216,64 @@ func TestStopDuringTheSpamCheckStoresNothing(t *testing.T) {
 	}
 }
 
+// scriptedFilter answers each check with the next error of its script, and with
+// spam once the script is used up.
+type scriptedFilter struct {
+	script []error
+	checks int
+}
+
+func (f *scriptedFilter) Check(context.Context, *spam.Message) (spam.Verdict, error) {
+	f.checks++
+	if len(f.script) > 0 {
+		err := f.script[0]
+		f.script = f.script[1:]
+		if err != nil {
+			return spam.Verdict{}, err
+		}
+	}
+	return spam.Verdict{Spam: true, Score: 9}, nil
+}
+
+// A restart of rspamd costs one pause, and not one for each message.
+func TestSpamCheckIsRetriedOnce(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		down := errors.New("connection refused")
+		filter := &scriptedFilter{script: []error{down, nil, down, down, down, nil, down}}
+		logs := &bytes.Buffer{}
+		service := NewService(&scriptedBunMail{recipients: []string{"alice@example.com"}}, fakeUsers{"alice@example.com": 1}, &fakeMessages{},
+			Options{SpamFilter: filter, SpamRetryWait: 10 * time.Second}, slog.New(slog.NewJSONHandler(logs, nil)))
+
+		for _, step := range []struct {
+			id     string
+			checks int
+			waited time.Duration
+			junk   bool
+		}{
+			{id: "back after the pause", checks: 2, waited: 10 * time.Second, junk: true},
+			{id: "still down after the pause", checks: 2, waited: 10 * time.Second},
+			{id: "known to be down", checks: 1},
+			{id: "up", checks: 1, junk: true},
+			{id: "down again", checks: 2, waited: 10 * time.Second, junk: true},
+		} {
+			filter.checks = 0
+			logs.Reset()
+			started := time.Now()
+			if err := service.Ingest(t.Context(), step.id); err != nil {
+				t.Fatalf("%s: Ingest() error = %v", step.id, err)
+			}
+			if waited := time.Since(started); filter.checks != step.checks || waited != step.waited {
+				t.Errorf("%s: %d checks in %v, want %d in %v", step.id, filter.checks, waited, step.checks, step.waited)
+			}
+			if got := strings.Contains(logs.String(), `"junk":true`); got != step.junk {
+				t.Errorf("%s: junk = %t, want %t, log = %s", step.id, got, step.junk, logs)
+			}
+		}
+	})
+}
+
 func TestEnqueue(t *testing.T) {
 	t.Parallel()
 
