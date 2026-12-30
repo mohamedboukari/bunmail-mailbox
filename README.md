@@ -20,8 +20,8 @@ mail apps ── SMTP (465) ─────────────────�
 
 You need:
 
-- [BunMail](https://github.com/mohamedboukari/bunmail) 0.15.0 or later, that already receives and sends mail for your domain
-- Docker, and about 200 MB of free memory. PostgreSQL is part of the Compose file
+- [BunMail](https://github.com/mohamedboukari/bunmail) 0.16.0 or later, that already receives and sends mail for your domain
+- Docker, and about 500 MB of free memory, or 200 MB without the spam check. PostgreSQL is part of the Compose file
 - A TLS certificate for the mail host, for example the one BunMail's proxy already has
 
 ## Managing accounts

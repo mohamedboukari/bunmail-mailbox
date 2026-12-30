@@ -1,5 +1,0 @@
-kind: Added
-body: 'Spam check with [rspamd](https://rspamd.com): set `RSPAMD_URL` and every new message is scored, with likely spam in Junk. The log has the score and the names of the rules. If rspamd does not answer, mail goes to the inbox and a warning is logged. For the full check BunMail has to return who sent a message (after 0.15.0); with an older one only the content is checked.'
-time: 2026-12-30T15:41:09.708397+01:00
-custom:
-    Issue: "21"

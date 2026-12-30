@@ -6,6 +6,41 @@ All notable changes to this project are documented here. The format follows [Kee
 
 Changes waiting for the next release are kept as fragments in [`.changes/unreleased/`](.changes/unreleased/) and collected here by [changie](https://changie.dev) when a version is cut.
 
+## [0.2.0] - 2026-12-30
+
+The spam check, and limits on what one connection can use. **Updating is recommended for every server.**
+
+**To update from 0.1.0:**
+
+1. Make a [backup](https://github.com/mohamedboukari/bunmail-mailbox/blob/v0.2.0/docs/self-hosting.md#backup).
+2. Update BunMail to 0.16.0 for the full spam check. With 0.15.0 only the content of a message is checked.
+3. Download `docker-compose.yml` again, because it now starts rspamd. Changes of your own belong in `docker-compose.override.yml`.
+
+   ```bash
+   cd /opt/bunmail-mailbox
+   curl -fsSLO "https://raw.githubusercontent.com/mohamedboukari/bunmail-mailbox/v0.2.0/docker-compose.yml"
+   ```
+
+4. Set `MAILBOX_VERSION=0.2.0` in `.env`, and run `docker compose pull && docker compose up -d`. The database is updated at the start.
+
+The spam check needs up to 320 MB more memory and 350 MB of disk. On a small server you can [turn it off](https://github.com/mohamedboukari/bunmail-mailbox/blob/v0.2.0/docs/self-hosting.md#spam-check).
+
+**This is still an early version. Know these limits before you use it:**
+
+- There are no storage limits per user ([#18](https://github.com/mohamedboukari/bunmail-mailbox/issues/18)).
+- Mail apps cannot create their own folders, and the server cannot search in the text of messages ([#17](https://github.com/mohamedboukari/bunmail-mailbox/issues/17)).
+- The spam check does not learn yet from mail that people move to Junk or out of it ([#64](https://github.com/mohamedboukari/bunmail-mailbox/issues/64)).
+- It works with Apple Mail and the Gmail app on Android. Other apps are not on a tested list yet ([#16](https://github.com/mohamedboukari/bunmail-mailbox/issues/16)).
+
+### Added
+
+- Spam check with [rspamd](https://rspamd.com): set `RSPAMD_URL` and every new message is scored, with likely spam in Junk. The log has the score and the names of the rules. If rspamd does not answer, mail goes to the inbox and a warning is logged. The full check needs BunMail 0.16.0 or later, which says which server sent a message; with 0.15.0 only the content is checked. ([#21](https://github.com/mohamedboukari/bunmail-mailbox/issues/21))
+- The Compose file starts rspamd, so the spam check is on by default. It needs up to 320 MB more memory. **To update, download `docker-compose.yml` again.** The [guide](https://github.com/mohamedboukari/bunmail-mailbox/blob/v0.2.0/docs/self-hosting.md#spam-check) shows how to change the limit for Junk, what leaves the server, and how to turn it off. ([#21](https://github.com/mohamedboukari/bunmail-mailbox/issues/21))
+
+### Security
+
+- Limits on IMAP commands. Before the login, only the commands for the login are read. A command has at most 50 KiB with everything in it (the message of an upload has its own limit), a search at most 100 `NOT`, `OR` and brackets, and one download at most 1 MiB of chosen header fields for each message. At most 2 passwords are checked at once, before it was 4. Mail apps stay far below these limits. ([#67](https://github.com/mohamedboukari/bunmail-mailbox/issues/67))
+
 ## [0.1.0] - 2026-12-30
 
 The first version. bunmail-mailbox gives every person on your domain a private mailbox that they read in their usual mail app, next to [BunMail](https://github.com/mohamedboukari/bunmail), which receives and sends the mail.
