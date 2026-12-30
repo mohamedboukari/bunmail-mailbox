@@ -54,6 +54,9 @@ jobs:
           go mod tidy -diff
           go mod tidy -diff -modfile=tools.mod
 
+      - name: Copy of go-imap
+        run: ./internal/third_party/check.sh
+
       - name: YAML format check
         run: go tool -modfile=tools.mod yamlfmt -lint .
 

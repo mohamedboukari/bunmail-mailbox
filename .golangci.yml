@@ -99,6 +99,10 @@ linters:
           - noctx
 
 formatters:
+  exclusions:
+    paths:
+      # The library with our patch stays as its authors wrote it.
+      - ^internal/third_party/
   enable:
     - gofumpt
     - goimports

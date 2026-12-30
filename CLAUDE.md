@@ -22,7 +22,7 @@ The full design, data model, IMAP feature phases and milestones are in `docs/pla
 ## Tech stack
 
 - **Language:** Go (latest stable)
-- **IMAP:** [`github.com/emersion/go-imap/v2`](https://github.com/emersion/go-imap) (`imapserver` package); we write the storage backend and auth
+- **IMAP:** [`github.com/emersion/go-imap/v2`](https://github.com/emersion/go-imap) (`imapserver` package), a copy with our patch in `internal/third_party/`; we write the storage backend and auth
 - **Database:** PostgreSQL through [`github.com/jackc/pgx/v5`](https://github.com/jackc/pgx) (`pgxpool`); migrations are SQL files in `migrations/`, embedded and applied at startup by `internal/db` (see `docs/decisions/0001-postgres-driver-and-migrations.md`)
 - **Passwords:** app passwords only, argon2id (`golang.org/x/crypto/argon2`); no main account password until a web page needs one
 - **Logging:** `log/slog`, JSON output
@@ -49,6 +49,7 @@ make vet                       # go vet ./...
 make tidy-check                # go mod tidy -diff for go.mod and tools.mod
 make yaml-check                # yamlfmt -lint . (.yamlfmt.yaml)
 make vuln                      # govulncheck ./...
+make library-check             # our copy of go-imap is its release plus our patch
 make deadcode                  # unreachable functions (advisory)
 make changelog-new             # add a changie fragment (interactive)
 ```

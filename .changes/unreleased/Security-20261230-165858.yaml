@@ -1,0 +1,5 @@
+kind: Security
+body: Limits on IMAP commands. Before the login, only the commands for the login are read. A command has at most 50 KiB with everything in it (the message of an upload has its own limit), a search at most 100 `NOT`, `OR` and brackets, and one download at most 1 MiB of chosen header fields for each message. At most 2 passwords are checked at once, before it was 4. Mail apps stay far below these limits.
+time: 2026-12-30T16:58:58.916301+01:00
+custom:
+    Issue: "67"

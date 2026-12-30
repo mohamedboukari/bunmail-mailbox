@@ -15,7 +15,7 @@ TOOL := go tool -modfile=tools.mod
 COVER_PROFILE := cover.out
 
 .PHONY: help tools fmt fmt-check lint lint-version vet tidy-check test test-race \
-	cover cover-check deadcode vuln yaml-fmt yaml-check changelog-new hooks check
+	cover cover-check deadcode vuln library-check yaml-fmt yaml-check changelog-new hooks check
 
 help: ## List the targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-14s %s\n", $$1, $$2}'
@@ -64,6 +64,9 @@ deadcode: ## Report unreachable functions (advisory, never fails)
 vuln: ## Scan dependencies and the toolchain for known vulnerabilities
 	$(TOOL) govulncheck ./...
 
+library-check: ## Fail if our copy of go-imap is not its release plus our patch
+	./internal/third_party/check.sh
+
 yaml-fmt: ## Format every YAML file in place
 	$(TOOL) yamlfmt .
 
@@ -76,5 +79,5 @@ changelog-new: ## Add a changelog fragment to .changes/unreleased (interactive)
 hooks: ## Install the git hooks from lefthook.yml
 	$(TOOL) lefthook install
 
-check: fmt-check lint vet tidy-check cover-check yaml-check vuln deadcode ## Run every CI gate in order
+check: fmt-check lint vet tidy-check library-check cover-check yaml-check vuln deadcode ## Run every CI gate in order
 	@echo "make check: all gates passed"
