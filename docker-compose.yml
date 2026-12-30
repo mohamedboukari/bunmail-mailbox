@@ -1,0 +1,79 @@
+# bunmail-mailbox next to BunMail, on the same host. The steps are in
+# docs/self-hosting.md: BunMail, a certificate and .env come first.
+#
+# To change something for one host, use a docker-compose.override.yml, so this
+# file can be replaced by a newer one.
+name: bunmail-mailbox
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  mailbox:
+    image: ghcr.io/mohamedboukari/bunmail-mailbox:${MAILBOX_VERSION:?Set MAILBOX_VERSION in .env}
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATABASE_URL: postgres://mailbox:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@mailbox-db:5432/mailbox?sslmode=disable
+      # Go does not see the memory limit below: keep this at about 80% of it.
+      GOMEMLIMIT: 100MiB
+    mem_limit: 128m
+    depends_on:
+      mailbox-db:
+        condition: service_healthy
+    networks:
+      default:
+      # BunMail reaches the webhook at http://mailbox:8080, and this service
+      # reaches BunMail at http://app:3000.
+      bunmail:
+        aliases:
+          - mailbox
+    ports:
+      # IPv4 only: Docker can hide the address of IPv6 clients, and the lockout
+      # after wrong passwords needs it. Never publish 8080: it has no encryption.
+      - "0.0.0.0:993:993"
+    volumes:
+      # The directory and not the files, so a renewed certificate is seen.
+      - ./tls:/etc/bunmail-mailbox/tls:ro
+      - blobs:/var/lib/bunmail-mailbox
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+
+  # Not called "db": that is the name of BunMail's PostgreSQL on its network.
+  mailbox-db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: mailbox
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: mailbox
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      # Over TCP: while it creates the database, PostgreSQL only answers on its
+      # socket, and then restarts.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "mailbox", "-d", "mailbox"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+
+volumes:
+  # The messages, one file each. PostgreSQL only has their list.
+  blobs:
+  pgdata:
+
+networks:
+  # BunMail's own network. Its name is <BunMail's folder>_default.
+  bunmail:
+    external: true
+    name: ${BUNMAIL_NETWORK:-bunmail_default}

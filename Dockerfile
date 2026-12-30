@@ -10,6 +10,10 @@ COPY $TARGETPLATFORM/mailboxd /usr/local/bin/mailboxd
 
 USER nonroot:nonroot
 
+# Where the messages go (BLOB_DIR). A new Docker volume takes the owner of this
+# directory; without it the volume would be root's and the service could not write.
+WORKDIR /var/lib/bunmail-mailbox
+
 # IMAPS (implicit TLS). Port 993 binds as non-root because Docker's default
 # net.ipv4.ip_unprivileged_port_start is 0 inside the container namespace.
 EXPOSE 993

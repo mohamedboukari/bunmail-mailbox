@@ -69,6 +69,7 @@ Ingest (internal/ingest: BunMail webhook → raw fetch → store per user)
 - **IMAP** (`internal/imapserver/`): translates IMAP commands to service calls. No business logic and no SQL here.
 - **BunMail client** (`internal/bunmail/`): the only code that calls BunMail's API. Its own package because both `ingest` and `users` need it, and `ingest` uses `users`.
 - **Management API** (`internal/management/`): HTTP API that manages the accounts, off by default. Thin: it checks the secret and calls the users service, so a rule for accounts belongs in `internal/users/`. Every request is documented in `docs/api.md`.
+- **Installation** (`docker-compose.yml`, `docs/self-hosting.md`): operators follow the page word for word. When a setting, port, volume or log message on it changes, change the page in the same PR and run the commands of the changed step.
 - **Middleware** (`internal/middleware/`): request or session context. The lockout after wrong logins is in `internal/users/`, so that every way to log in has it.
 - **Database** (`internal/db/` and `migrations/`): connection pool, migration runner, SQL migrations.
 - **Config** (`internal/config/`): env parsing and validation; the service refuses to boot on a bad value.
