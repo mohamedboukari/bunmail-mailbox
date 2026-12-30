@@ -1,8 +1,7 @@
 // Command mailboxd serves personal IMAP mailboxes on top of BunMail.
 //
-// Without a command it runs the service. For now that takes in mail: it
-// receives BunMail's webhook and stores each message for its recipients. The IMAP server that lets people read it is
-// wired in the next milestone (see docs/plan.md).
+// Without a command it runs the service: it receives BunMail's webhook, stores
+// each message for its recipients, and serves the mailboxes over IMAP.
 //
 // The commands "user", "app-password" and "sending-key" manage the accounts.
 package main

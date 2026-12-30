@@ -2,7 +2,7 @@
 
 Personal, self-hosted mailboxes for every address on your domain, readable in any mail app (Apple Mail, Outlook, Thunderbird, the Gmail and Outlook phone apps), built on top of [BunMail](https://github.com/mohamedboukari/bunmail).
 
-> **Status: in development, not usable yet.** The service receives and stores mail, and a mail app can log in, see its folders, read, mark, move and delete messages, and keep sent mail and drafts. Each device gets its own password for sending through BunMail. Apple Mail on macOS works with it; other mail apps are not tested yet. The design is in [docs/plan.md](docs/plan.md) and the work is tracked in the [issues](https://github.com/mohamedboukari/bunmail-mailbox/issues).
+> **Status: early version.** It works from end to end: people receive, read, organise and send mail in their own mail app, with a password per device. Apple Mail and the Gmail app on Android work with it; a list of tested apps is still to come. **There is no spam check yet.** The design is in [docs/plan.md](docs/plan.md) and the work is tracked in the [issues](https://github.com/mohamedboukari/bunmail-mailbox/issues).
 
 ## How it fits with BunMail
 
@@ -14,19 +14,29 @@ mail apps ── SMTP (465) ─────────────────�
 - **BunMail** stays the only mail server facing the internet: it receives (port 25), authenticates and sends.
 - **bunmail-mailbox** keeps a private mailbox per person and serves it over IMAP, so any mail app can read, organise and sync it.
 
+## Install
+
+[docs/self-hosting.md](docs/self-hosting.md) installs it next to BunMail with Docker Compose, step by step: the certificate, the connection to BunMail, the first person, backups and updates.
+
+You need:
+
+- [BunMail](https://github.com/mohamedboukari/bunmail) 0.15.0 or later, that already receives and sends mail for your domain
+- Docker, and about 200 MB of free memory. PostgreSQL is part of the Compose file
+- A TLS certificate for the mail host, for example the one BunMail's proxy already has
+
 ## Managing accounts
 
 There is no signup: whoever runs the service creates the accounts. The commands need the settings of the service (`DATABASE_URL`, and `BUNMAIL_URL` and `BUNMAIL_API_KEY` for those that change what a device may send) and a service that has started once, so the easiest place to run them is its container:
 
 ```bash
-docker exec <container> mailboxd user add alice@example.com
-docker exec <container> mailboxd app-password add alice@example.com phone
+docker compose exec mailbox mailboxd user add alice@example.com
+docker compose exec mailbox mailboxd app-password add alice@example.com phone
 ```
 
 The second command prints two passwords for that device, once: one to receive and one to send. Run it for each device, so a lost phone can be cut off without touching the others:
 
 ```bash
-docker exec <container> mailboxd app-password revoke alice@example.com phone
+docker compose exec mailbox mailboxd app-password revoke alice@example.com phone
 ```
 
 `mailboxd sending-key renew <address> <device>` gives a device a new password for sending. A device needs that after its user was disabled and enabled again. `mailboxd -h` lists every command.
@@ -42,20 +52,15 @@ Another program can do the same over HTTP: the [management API](docs/api.md) is 
 
 The two passwords are different. Many mail apps fill in the first one for both, so enter the second one yourself.
 
-## Planned features
+## Features
 
-- A private mailbox per address, with Inbox, Sent, Drafts, Trash, Junk and custom folders
-- IMAP over TLS with push (IDLE), working in Apple Mail, Outlook, Thunderbird and phone apps
+- A private mailbox per address, with Inbox, Sent, Drafts, Trash, Junk and Archive
+- IMAP over TLS with push (IDLE)
 - App passwords per device, revocable
 - Sending through BunMail's SMTP submission, with credentials per device
 - Self-hosted next to BunMail with Docker, no per-seat cost
 
-## Requirements (once built)
-
-- [BunMail](https://github.com/mohamedboukari/bunmail) 0.15.0 or later
-- PostgreSQL, and a disk volume for message files
-- rspamd (spam check, runs as a container next to the service)
-- A TLS certificate for the mail host
+Planned next: a spam check, storage limits per user, own folders, and search in the text of messages. See the [issues](https://github.com/mohamedboukari/bunmail-mailbox/issues).
 
 ## Contributing
 

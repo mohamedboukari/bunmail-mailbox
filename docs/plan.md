@@ -2,7 +2,7 @@
 
 Personal mailboxes for every address on a domain, readable in any mail app (Apple Mail, Outlook, Thunderbird, the Gmail and Outlook phone apps), built as a **separate open-source project** that uses [BunMail](https://github.com/mohamedboukari/bunmail) to receive and send mail.
 
-Status: planning. This repository is `bunmail-mailbox`; the milestones below are tracked as GitHub issues.
+Status: the MVP works from end to end and can be [installed](self-hosting.md); the spam check, storage limits and client setup are next. This repository is `bunmail-mailbox`; the milestones below are tracked as GitHub issues.
 
 ## 1. Goal
 
@@ -120,6 +120,8 @@ Every phase is tested against Apple Mail (macOS, iOS), Outlook (Windows, macOS, 
 - Spam: BunMail does not filter inbound content today, and pilot users are on real addresses, so the spam check comes **before the pilot**: the mailbox app sends each new message to an rspamd container and files likely spam into `Junk`. If rspamd is down, mail goes to `INBOX` and a warning is logged; the filter never loses mail.
 
 ## 9. Deployment
+
+The steps are in [self-hosting.md](self-hosting.md). The decisions behind them:
 
 - Runs as a Docker container next to BunMail, with its own Postgres database (or a separate schema), a volume for the blob store, and an rspamd container for the spam check.
 - Publish and open port **993**, on IPv4 only unless the Docker network has IPv6: Docker otherwise hides the addresses of IPv6 clients, and the lockout needs them.
