@@ -49,7 +49,7 @@ Never move or delete a pushed tag; if a release fails after the tag, fix forward
 ```bash
 gh run list --workflow release.yml --limit 1
 gh run watch <run-id> --exit-status              # in the background; wait for the notification
-gh release view vX.Y.Z                            # notes match .changes/X.Y.Z.md; 2 archives + checksums.txt
+gh release view vX.Y.Z                            # 2 archives + checksums.txt; the workflow's last step compared the notes with .changes/X.Y.Z.md
 gh attestation verify oci://ghcr.io/mohamedboukari/bunmail-mailbox:X.Y.Z --owner mohamedboukari
 echo "exit $?"                                    # must be 0 (the command can print nothing when piped)
 docker run --rm ghcr.io/mohamedboukari/bunmail-mailbox:X.Y.Z -version   # prints X.Y.Z

@@ -59,10 +59,10 @@ dockers_v2:
       org.opencontainers.image.created: "{{ .CommitDate }}"
       org.opencontainers.image.licenses: MIT
 
-# Release notes come from changie (.changes/<version>.md, passed with
-# --release-notes in release.yml), so GoReleaser's git-log changelog is off.
-changelog:
-  disable: true
+# There is no changelog section on purpose. The release notes come from changie
+# (.changes/<version>.md, passed with --release-notes in release.yml), and with
+# that flag GoReleaser never reads the git log. Do not add "disable: true": it
+# skips the step that loads the file, and the release gets no notes.
 
 release:
   github:
