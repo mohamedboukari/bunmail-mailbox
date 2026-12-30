@@ -15,6 +15,7 @@ import (
 
 	"github.com/mohamedboukari/bunmail-mailbox/internal/bunmail"
 	"github.com/mohamedboukari/bunmail-mailbox/internal/messages"
+	"github.com/mohamedboukari/bunmail-mailbox/internal/spam"
 )
 
 // scriptedBunMail answers each call for a message with the next error of its
@@ -68,15 +69,15 @@ func (m *fakeMessages) NotIngested(_ context.Context, id string, userIDs []int64
 	return slices.DeleteFunc(slices.Clone(userIDs), func(u int64) bool { return slices.Contains(m.stored[id], u) }), nil
 }
 
-func (m *fakeMessages) Receive(_ context.Context, id string, _ time.Time, _ []byte, userIDs []int64) (int, error) {
+func (m *fakeMessages) Receive(_ context.Context, incoming *messages.Incoming) (int, error) {
 	if m.err != nil {
 		return 0, m.err
 	}
 	if m.stored == nil {
 		m.stored = map[string][]int64{}
 	}
-	m.stored[id] = append(m.stored[id], userIDs...)
-	return len(userIDs), nil
+	m.stored[incoming.InboundID] = append(m.stored[incoming.InboundID], incoming.UserIDs...)
+	return len(incoming.UserIDs), nil
 }
 
 var testWaits = []time.Duration{time.Second, 5 * time.Second}
@@ -189,6 +190,30 @@ func TestRunStopsDuringAWait(t *testing.T) {
 			t.Errorf("log = %s, want the two messages left behind", logs)
 		}
 	})
+}
+
+// stoppingFilter stops the service while it checks a message.
+type stoppingFilter struct{ stop context.CancelFunc }
+
+func (f stoppingFilter) Check(ctx context.Context, _ *spam.Message) (spam.Verdict, error) {
+	f.stop()
+	return spam.Verdict{}, ctx.Err()
+}
+
+// A message is not put in the INBOX unchecked only because the service stops.
+func TestStopDuringTheSpamCheckStoresNothing(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	store := &fakeMessages{}
+	service := NewService(&scriptedBunMail{recipients: []string{"alice@example.com"}}, fakeUsers{"alice@example.com": 1}, store,
+		Options{SpamFilter: stoppingFilter{cancel}}, slog.New(slog.DiscardHandler))
+	if err := service.Ingest(ctx, "inb_1"); !errors.Is(err, context.Canceled) {
+		t.Errorf("Ingest() error = %v, want context.Canceled", err)
+	}
+	if len(store.stored) != 0 {
+		t.Errorf("stored = %v, want nothing", store.stored)
+	}
 }
 
 func TestEnqueue(t *testing.T) {

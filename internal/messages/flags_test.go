@@ -203,8 +203,8 @@ func TestChangesFromManySides(t *testing.T) {
 	}
 	writers.Go(func() {
 		for i := range 25 {
-			if _, err := store.AddToInbox(t.Context(), delivery(alice, fmt.Sprintf("new_%d", i))); err != nil {
-				t.Errorf("AddToInbox() error = %v", err)
+			if _, err := store.Deliver(t.Context(), delivery(alice, fmt.Sprintf("new_%d", i))); err != nil {
+				t.Errorf("Deliver() error = %v", err)
 			}
 		}
 	})

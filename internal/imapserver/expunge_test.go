@@ -10,6 +10,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/mohamedboukari/bunmail-mailbox/internal/messages"
 )
 
 const (
@@ -250,7 +252,9 @@ func TestManyDevices(t *testing.T) {
 	}
 	busy.Go(func() {
 		for i := range arriving {
-			if _, err := mail.messages.Receive(t.Context(), fmt.Sprintf("new_%d", i), time.Now(), []byte("x"), []int64{mail.aliceID}); err != nil {
+			if _, err := mail.messages.Receive(t.Context(), &messages.Incoming{
+				InboundID: fmt.Sprintf("new_%d", i), ReceivedAt: time.Now(), Raw: []byte("x"), UserIDs: []int64{mail.aliceID},
+			}); err != nil {
 				t.Errorf("receive: %v", err)
 			}
 		}

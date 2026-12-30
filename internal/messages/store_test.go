@@ -76,15 +76,15 @@ func delivery(userID int64, inboundID string) *Delivery {
 	return &Delivery{UserID: userID, InboundID: inboundID, Blob: testBlob, ReceivedAt: receivedAt}
 }
 
-// mustAdd runs AddToInbox and checks whether it stored the message.
+// mustAdd runs Deliver and checks whether it stored the message.
 func mustAdd(t *testing.T, store *Store, d *Delivery, wantStored bool) {
 	t.Helper()
-	stored, err := store.AddToInbox(t.Context(), d)
+	stored, err := store.Deliver(t.Context(), d)
 	if err != nil {
-		t.Fatalf("AddToInbox(%s) error = %v", d.InboundID, err)
+		t.Fatalf("Deliver(%s) error = %v", d.InboundID, err)
 	}
 	if stored != wantStored {
-		t.Fatalf("AddToInbox(%s) stored = %t, want %t", d.InboundID, stored, wantStored)
+		t.Fatalf("Deliver(%s) stored = %t, want %t", d.InboundID, stored, wantStored)
 	}
 }
 
@@ -109,7 +109,7 @@ func uids(t *testing.T, pool *pgxpool.Pool, userID int64) []int64 {
 	return list
 }
 
-func TestAddToInboxStoresTheMessage(t *testing.T) {
+func TestDeliverStoresTheMessage(t *testing.T) {
 	t.Parallel()
 
 	store, pool := newTestStore(t)
@@ -168,8 +168,42 @@ func TestAddToInboxStoresTheMessage(t *testing.T) {
 	}
 }
 
+func TestDeliverJunk(t *testing.T) {
+	t.Parallel()
+
+	store, pool := newTestStore(t)
+	alice := addUserWithInbox(t, pool, "alice@example.com")
+	// The name says nothing: a folder is Junk by its special use.
+	mustExec(t, pool, `INSERT INTO mailboxes (user_id, name, special_use, uid_validity, next_uid) VALUES ($1, 'Unwanted', '\Junk', 1, 40), ($1, 'Junk', NULL, 1, 50)`, alice)
+	bob := addUserWithInbox(t, pool, "bob@example.com")
+	score := 7.25
+
+	spam, checked, unchecked := delivery(alice, "inb_spam"), delivery(alice, "inb_ham"), delivery(alice, "inb_old")
+	spam.Junk, spam.SpamScore, checked.SpamScore = true, &score, new(float64)
+	noFolder := delivery(bob, "inb_spam")
+	noFolder.Junk, noFolder.SpamScore = true, &score
+	for _, d := range []*Delivery{spam, checked, unchecked, noFolder} {
+		mustAdd(t, store, d, true)
+	}
+	// Once is once, whatever the check says the second time.
+	spam.Junk = false
+	mustAdd(t, store, spam, false)
+
+	const query = `
+		SELECT string_agg(format('%s in %s uid %s score %s', m.bunmail_inbound_id, b.name, m.uid, coalesce(m.spam_score::text, 'none')), '; ' ORDER BY m.id)
+		FROM messages m JOIN mailboxes b ON b.id = m.mailbox_id`
+	var got string
+	if err := pool.QueryRow(t.Context(), query).Scan(&got); err != nil {
+		t.Fatalf("read the messages: %v", err)
+	}
+	const want = "inb_spam in Unwanted uid 40 score 7.25; inb_ham in INBOX uid 1 score 0; inb_old in INBOX uid 2 score none; inb_spam in INBOX uid 1 score 7.25"
+	if got != want {
+		t.Errorf("messages\n got %s\nwant %s", got, want)
+	}
+}
+
 // The acceptance criteria of #34.
-func TestAddToInboxNeverBringsBackADeletedMessage(t *testing.T) {
+func TestDeliverNeverBringsBackADeletedMessage(t *testing.T) {
 	t.Parallel()
 
 	store, pool := newTestStore(t)
@@ -195,7 +229,7 @@ func TestAddToInboxNeverBringsBackADeletedMessage(t *testing.T) {
 	}
 }
 
-func TestAddToInboxFailureRemembersNothing(t *testing.T) {
+func TestDeliverFailureRemembersNothing(t *testing.T) {
 	t.Parallel()
 
 	store, pool := newTestStore(t)
@@ -221,9 +255,9 @@ func TestAddToInboxFailureRemembersNothing(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			stored, err := store.AddToInbox(t.Context(), tt.delivery)
+			stored, err := store.Deliver(t.Context(), tt.delivery)
 			if !errors.Is(err, tt.wantErr) || stored {
-				t.Fatalf("AddToInbox() = %t, %v, want false, %v", stored, err, tt.wantErr)
+				t.Fatalf("Deliver() = %t, %v, want false, %v", stored, err, tt.wantErr)
 			}
 			if got := count(t, pool, "ingested_messages", tt.delivery.UserID); got != 0 {
 				t.Errorf("ingested_messages rows = %d, want 0", got)
@@ -240,7 +274,7 @@ func TestAddToInboxFailureRemembersNothing(t *testing.T) {
 	}
 }
 
-func TestAddToInboxConcurrently(t *testing.T) {
+func TestDeliverConcurrently(t *testing.T) {
 	t.Parallel()
 
 	store, pool := newTestStore(t)
@@ -261,9 +295,9 @@ func TestAddToInboxConcurrently(t *testing.T) {
 		for range attempts {
 			wg.Go(func() {
 				<-start
-				ok, err := store.AddToInbox(t.Context(), delivery(alice, id))
+				ok, err := store.Deliver(t.Context(), delivery(alice, id))
 				if err != nil {
-					t.Errorf("AddToInbox(%s) error = %v", id, err)
+					t.Errorf("Deliver(%s) error = %v", id, err)
 				}
 				if ok {
 					mutex.Lock()

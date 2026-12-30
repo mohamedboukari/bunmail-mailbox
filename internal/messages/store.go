@@ -38,13 +38,18 @@ const wasIngested = `
 		SELECT 1 FROM ingested_messages WHERE user_id = $1 AND bunmail_inbound_id = $2
 	)`
 
-// takeUID hands out the next UID and MODSEQ of the user's INBOX. The row lock
+// takeUID hands out the next UID and MODSEQ of the user's INBOX, or of their
+// Junk when $2 is true and they have one. False sorts first. The row lock
 // it takes lasts until the commit, so UIDs become visible in order: a mail app
 // that has seen UID 8 never misses a UID 7 that commits later.
 const takeUID = `
 	UPDATE mailboxes
 	SET next_uid = next_uid + 1, highest_modseq = highest_modseq + 1
-	WHERE user_id = $1 AND name = 'INBOX'
+	WHERE user_id = $1 AND id = (
+		SELECT id FROM mailboxes
+		WHERE user_id = $1 AND (name = 'INBOX' OR ($2 AND special_use = '\Junk'))
+		ORDER BY name = 'INBOX' LIMIT 1
+	)
 	RETURNING id, next_uid - 1, highest_modseq`
 
 // takeUIDIn does the same in any folder.
@@ -57,14 +62,14 @@ const takeUIDIn = `
 // insertMessage copies the size from the blob, so the two cannot disagree. It
 // changes no row when the blob is unknown.
 const insertMessage = `
-	INSERT INTO messages (user_id, mailbox_id, uid, blob_id, bunmail_inbound_id, size, internal_date, modseq, flags)
-	SELECT $1, $2, $3, sha256, $5, size, $6, $7, $8 FROM message_blobs WHERE sha256 = $4`
+	INSERT INTO messages (user_id, mailbox_id, uid, blob_id, bunmail_inbound_id, size, internal_date, modseq, flags, spam_score)
+	SELECT $1, $2, $3, sha256, $5, size, $6, $7, $8, $9 FROM message_blobs WHERE sha256 = $4`
 
-// AddToInbox stores one received message in the user's INBOX, once. It
+// Deliver stores one received message in the user's INBOX or Junk, once. It
 // reports false when the user already received this message before, whether or
 // not they still have it. Everything happens in one transaction: a message is
 // remembered as ingested exactly when it is stored.
-func (s *Store) AddToInbox(ctx context.Context, d *Delivery) (stored bool, err error) {
+func (s *Store) Deliver(ctx context.Context, d *Delivery) (stored bool, err error) {
 	if d.InboundID == "" || d.ReceivedAt.IsZero() {
 		return false, ErrBadDelivery
 	}
@@ -86,7 +91,7 @@ func (s *Store) AddToInbox(ctx context.Context, d *Delivery) (stored bool, err e
 		}
 
 		var mailboxID, uid, modseq int64
-		err = tx.QueryRow(ctx, takeUID, d.UserID).Scan(&mailboxID, &uid, &modseq)
+		err = tx.QueryRow(ctx, takeUID, d.UserID, d.Junk).Scan(&mailboxID, &uid, &modseq)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNoInbox
 		}
@@ -95,7 +100,7 @@ func (s *Store) AddToInbox(ctx context.Context, d *Delivery) (stored bool, err e
 		}
 
 		inserted, err := tx.Exec(ctx, insertMessage,
-			d.UserID, mailboxID, uid, d.Blob[:], d.InboundID, d.ReceivedAt, modseq, []string{})
+			d.UserID, mailboxID, uid, d.Blob[:], d.InboundID, d.ReceivedAt, modseq, []string{}, d.SpamScore)
 		if err != nil {
 			return fmt.Errorf("insert message: %w", err)
 		}
@@ -106,7 +111,7 @@ func (s *Store) AddToInbox(ctx context.Context, d *Delivery) (stored bool, err e
 		return nil
 	})
 	if err != nil {
-		return false, fmt.Errorf("add to inbox: %w", err)
+		return false, fmt.Errorf("deliver: %w", err)
 	}
 	return stored, nil
 }
@@ -119,7 +124,7 @@ func (s *Store) append(ctx context.Context, userID, mailboxID int64, blob [sha25
 			return fmt.Errorf("take uid: %w", err)
 		}
 		// It did not come from BunMail, so it has no inbound id.
-		inserted, err := tx.Exec(ctx, insertMessage, userID, mailboxID, uid, blob[:], nil, date, modseq, flags)
+		inserted, err := tx.Exec(ctx, insertMessage, userID, mailboxID, uid, blob[:], nil, date, modseq, flags, nil)
 		if err != nil {
 			return fmt.Errorf("insert message: %w", err)
 		}
@@ -203,7 +208,7 @@ func (s *Store) get(ctx context.Context, userID, mailboxID int64, uids []uint32)
 }
 
 // lockMailbox and advanceModSeq frame every change to the messages of a folder.
-// The row lock lasts until the commit, as in AddToInbox. So changes become
+// The row lock lasts until the commit, as in Deliver. So changes become
 // visible in the order of their MODSEQ: a session that has seen 8 never misses
 // a 7 that commits later.
 const (
@@ -355,8 +360,8 @@ func (s *Store) expunge(ctx context.Context, userID, mailboxID int64, uids []uin
 // one says which message BunMail delivered, and a user has it only once.
 func (s *Store) copy(ctx context.Context, userID, source, target int64, uids []uint32) (Copied, error) {
 	const insert = `
-		INSERT INTO messages (user_id, mailbox_id, uid, blob_id, size, internal_date, flags, modseq)
-		SELECT m.user_id, $3, copied.target, m.blob_id, m.size, m.internal_date, m.flags, $4
+		INSERT INTO messages (user_id, mailbox_id, uid, blob_id, size, internal_date, flags, modseq, spam_score)
+		SELECT m.user_id, $3, copied.target, m.blob_id, m.size, m.internal_date, m.flags, $4, m.spam_score
 		FROM messages m JOIN unnest($5::bigint[], $6::bigint[]) AS copied (source, target) ON copied.source = m.uid
 		WHERE m.user_id = $1 AND m.mailbox_id = $2`
 	return s.transfer(ctx, insert, userID, source, target, uids)

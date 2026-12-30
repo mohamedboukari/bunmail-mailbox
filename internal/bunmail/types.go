@@ -76,6 +76,13 @@ type Message struct {
 	// (RCPT TO), lowercase. They decide who gets it, never the To header. The
 	// list is empty for a message received before BunMail kept it (0.15.0).
 	EnvelopeRecipients []string `json:"envelopeRecipients"`
+	// RemoteIP, Helo and EnvelopeFrom say who delivered the message to BunMail:
+	// the address of the server, the name it gave, and MAIL FROM. RemoteIP is
+	// empty for a message received before BunMail kept them. EnvelopeFrom is also
+	// empty for a bounce.
+	RemoteIP     string `json:"remoteIp"`
+	Helo         string `json:"helo"`
+	EnvelopeFrom string `json:"envelopeFrom"`
 	// ReceivedAt is when BunMail received the message.
 	ReceivedAt time.Time `json:"receivedAt"`
 }

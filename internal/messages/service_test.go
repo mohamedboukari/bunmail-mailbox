@@ -216,7 +216,7 @@ func TestReceive(t *testing.T) {
 	raw := []byte("Subject: hi\r\n\r\n")
 
 	// One user cannot receive it. The others, before and after, still do.
-	stored, err := service.Receive(t.Context(), "inb_1", receivedAt, raw, everyone)
+	stored, err := service.Receive(t.Context(), &Incoming{InboundID: "inb_1", ReceivedAt: receivedAt, Raw: raw, UserIDs: everyone})
 	if stored != 2 || !errors.Is(err, ErrNoInbox) {
 		t.Errorf("Receive() = %d, %v, want 2 and ErrNoInbox", stored, err)
 	}
@@ -231,10 +231,10 @@ func TestReceive(t *testing.T) {
 	}
 
 	// Again, and the same bytes as another message: no second file or blob.
-	if stored, err := service.Receive(t.Context(), "inb_1", receivedAt, raw, []int64{alice, bob}); stored != 0 || err != nil {
+	if stored, err := service.Receive(t.Context(), &Incoming{InboundID: "inb_1", ReceivedAt: receivedAt, Raw: raw, UserIDs: []int64{alice, bob}}); stored != 0 || err != nil {
 		t.Errorf("second Receive() = %d, %v, want 0, nil", stored, err)
 	}
-	if stored, err := service.Receive(t.Context(), "inb_2", receivedAt, raw, []int64{alice}); stored != 1 || err != nil {
+	if stored, err := service.Receive(t.Context(), &Incoming{InboundID: "inb_2", ReceivedAt: receivedAt, Raw: raw, UserIDs: []int64{alice}}); stored != 1 || err != nil {
 		t.Errorf("Receive(inb_2) = %d, %v, want 1, nil", stored, err)
 	}
 	if got := files(t, root); len(got) != 1 {
@@ -258,7 +258,7 @@ func TestReceiveStoresNoRowWithoutItsBytes(t *testing.T) {
 
 	store, pool := newTestStore(t)
 	alice := addUserWithInbox(t, pool, "alice@example.com")
-	stored, err := NewService(store, failingBlobs{}).Receive(t.Context(), "inb_1", receivedAt, []byte("a"), []int64{alice})
+	stored, err := NewService(store, failingBlobs{}).Receive(t.Context(), &Incoming{InboundID: "inb_1", ReceivedAt: receivedAt, Raw: []byte("a"), UserIDs: []int64{alice}})
 	if stored != 0 || !errors.Is(err, fs.ErrPermission) {
 		t.Errorf("Receive() = %d, %v, want 0 and the disk's error", stored, err)
 	}
@@ -278,7 +278,7 @@ func TestRead(t *testing.T) {
 	alice, bob := addUserWithInbox(t, pool, "alice@example.com"), addUserWithInbox(t, pool, "bob@example.com")
 	raw := []byte("Subject: hi\n\r\n\x00\xff")
 	for _, id := range []string{"inb_1", "inb_2", "inb_3"} {
-		if _, err := service.Receive(t.Context(), id, receivedAt, raw, []int64{alice}); err != nil {
+		if _, err := service.Receive(t.Context(), &Incoming{InboundID: id, ReceivedAt: receivedAt, Raw: raw, UserIDs: []int64{alice}}); err != nil {
 			t.Fatalf("Receive() error = %v", err)
 		}
 	}

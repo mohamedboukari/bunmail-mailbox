@@ -42,15 +42,15 @@ func (s *Service) NotIngested(ctx context.Context, inboundID string, userIDs []i
 	return missing, nil
 }
 
-// Receive stores one message from BunMail in the INBOX of each user. The raw
-// bytes are stored once and exactly as given. It returns how many users got a
+// Receive stores one message from BunMail in the INBOX of each user, or in
+// their Junk. The raw bytes are stored once and exactly as given. It returns how many users got a
 // new message; one who already received it is not counted.
 //
 // The bytes come first and the rows after, so a crash in between leaves an
 // unused file and never a message without its bytes. A failure for one user
 // does not keep the others from their mail.
-func (s *Service) Receive(ctx context.Context, inboundID string, receivedAt time.Time, raw []byte, userIDs []int64) (stored int, err error) {
-	blob, err := s.blobs.Put(ctx, bytes.NewReader(raw))
+func (s *Service) Receive(ctx context.Context, incoming *Incoming) (stored int, err error) {
+	blob, err := s.blobs.Put(ctx, bytes.NewReader(incoming.Raw))
 	if err != nil {
 		return 0, fmt.Errorf("receive message: %w", err)
 	}
@@ -59,12 +59,14 @@ func (s *Service) Receive(ctx context.Context, inboundID string, receivedAt time
 	}
 
 	var errs []error
-	for _, userID := range userIDs {
-		added, err := s.store.AddToInbox(ctx, &Delivery{
+	for _, userID := range incoming.UserIDs {
+		added, err := s.store.Deliver(ctx, &Delivery{
 			UserID:     userID,
-			InboundID:  inboundID,
+			InboundID:  incoming.InboundID,
 			Blob:       blob.Digest,
-			ReceivedAt: receivedAt,
+			ReceivedAt: incoming.ReceivedAt,
+			Junk:       incoming.Junk,
+			SpamScore:  incoming.SpamScore,
 		})
 		if err != nil {
 			errs = append(errs, fmt.Errorf("user %d: %w", userID, err))

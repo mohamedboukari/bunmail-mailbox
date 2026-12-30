@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/mohamedboukari/bunmail-mailbox/internal/bunmail"
 	"github.com/mohamedboukari/bunmail-mailbox/internal/logx"
 	"github.com/mohamedboukari/bunmail-mailbox/internal/messages"
+	"github.com/mohamedboukari/bunmail-mailbox/internal/spam"
 )
 
 // BunMail is what ingest needs from the BunMail client.
@@ -27,7 +29,12 @@ type Users interface {
 // Messages is what ingest needs from the messages service.
 type Messages interface {
 	NotIngested(ctx context.Context, inboundID string, userIDs []int64) ([]int64, error)
-	Receive(ctx context.Context, inboundID string, receivedAt time.Time, raw []byte, userIDs []int64) (int, error)
+	Receive(ctx context.Context, incoming *messages.Incoming) (int, error)
+}
+
+// SpamFilter is what ingest needs from the spam check.
+type SpamFilter interface {
+	Check(ctx context.Context, message *spam.Message) (spam.Verdict, error)
 }
 
 // maxRetryWait caps the wait before another attempt, whatever BunMail asks
@@ -44,10 +51,13 @@ type Options struct {
 	// RetryWaits are the pauses between the attempts at one message, so there
 	// is one attempt more than there are waits.
 	RetryWaits []time.Duration
+	// SpamFilter says which messages go to Junk. Nil means that all of them go
+	// to the INBOX.
+	SpamFilter SpamFilter
 }
 
 // Service stores each message BunMail received in the INBOX of its envelope
-// recipients. The webhook handler queues inbound email ids with Enqueue, and
+// recipients, or in their Junk. The webhook handler queues inbound email ids with Enqueue, and
 // Run works them off one at a time: the handler must answer BunMail within
 // its 10 second limit, so it never waits for the work.
 //
@@ -61,6 +71,8 @@ type Service struct {
 	logger   *slog.Logger
 	options  Options
 	queue    chan string
+	// senderUnknown makes the warning about an old BunMail appear once.
+	senderUnknown sync.Once
 }
 
 // NewService returns a Service. Nothing is stored until Run is called.
@@ -209,6 +221,8 @@ type delivery struct {
 	ignored []string
 	// size is the size of the message, or 0 when it was not downloaded.
 	size int
+	// verdict is what the spam check said, or nil when there was none.
+	verdict *spam.Verdict
 }
 
 // deliver stores a message for the recipients who never received it.
@@ -230,7 +244,14 @@ func (s *Service) deliver(ctx context.Context, message *bunmail.Message) (delive
 			return delivery{}, err
 		}
 		result.size = len(raw)
-		if result.stored, err = s.messages.Receive(ctx, message.ID, message.ReceivedAt, raw, missing); err != nil {
+		if result.verdict, err = s.checkSpam(ctx, message, raw); err != nil {
+			return delivery{}, err
+		}
+		incoming := messages.Incoming{InboundID: message.ID, ReceivedAt: message.ReceivedAt, Raw: raw, UserIDs: missing}
+		if result.verdict != nil {
+			incoming.Junk, incoming.SpamScore = result.verdict.Spam, &result.verdict.Score
+		}
+		if result.stored, err = s.messages.Receive(ctx, &incoming); err != nil {
 			return delivery{}, fmt.Errorf("stored for %d of %d users: %w", result.stored, len(missing), err)
 		}
 	}
@@ -238,9 +259,48 @@ func (s *Service) deliver(ctx context.Context, message *bunmail.Message) (delive
 	return result, nil
 }
 
+// checkSpam asks the spam filter about a message. Without an opinion the
+// verdict is nil and the message goes to the INBOX: spam there is better than
+// mail that is late or lost. The only error is a stop of the service. The
+// message is then not stored, and the next start checks it.
+func (s *Service) checkSpam(ctx context.Context, message *bunmail.Message, raw []byte) (*spam.Verdict, error) {
+	if s.options.SpamFilter == nil {
+		return nil, nil //nolint:nilnil // no opinion is an ordinary result, as described above
+	}
+	if message.RemoteIP == "" {
+		s.senderUnknown.Do(func() {
+			s.logger.WarnContext(ctx, "bunmail does not say which server sent a message, so the spam check only sees its content: update bunmail",
+				"inbound_email_id", message.ID)
+		})
+	}
+
+	started := time.Now()
+	verdict, err := s.options.SpamFilter.Check(ctx, &spam.Message{
+		ID:           message.ID,
+		Raw:          raw,
+		RemoteIP:     message.RemoteIP,
+		Helo:         message.Helo,
+		EnvelopeFrom: message.EnvelopeFrom,
+		Recipients:   message.EnvelopeRecipients,
+	})
+	if err == nil {
+		return &verdict, nil
+	}
+	if ctx.Err() != nil {
+		return nil, fmt.Errorf("check for spam: %w", err)
+	}
+	s.logger.WarnContext(ctx, "spam check failed, the message goes to the inbox",
+		"inbound_email_id", message.ID, "duration_ms", time.Since(started).Milliseconds(), "error", err)
+	return nil, nil //nolint:nilnil // no opinion is an ordinary result, as described above
+}
+
 // logDelivery logs the outcome of a message that needs no other attempt.
 func (s *Service) logDelivery(ctx context.Context, id string, result *delivery, started time.Time) {
-	s.logger.InfoContext(ctx, "message ingested",
+	logger := s.logger
+	if result.verdict != nil {
+		logger = logger.With("junk", result.verdict.Spam, "spam_score", result.verdict.Score, "spam_rules", result.verdict.Rules)
+	}
+	logger.InfoContext(ctx, "message ingested",
 		"inbound_email_id", id,
 		"stored", result.stored,
 		"already_stored", result.alreadyStored,
