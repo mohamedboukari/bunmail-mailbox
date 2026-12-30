@@ -1,5 +1,0 @@
-kind: Added
-body: Management API for users and devices ([docs/api.md](docs/api.md)), so that another program can do what the `mailboxd` commands do. It is off until `MANAGEMENT_API_SECRET` is set, and runs on the internal port of the webhook.
-time: 2026-12-27T20:31:01.429734+01:00
-custom:
-    Issue: "53"
