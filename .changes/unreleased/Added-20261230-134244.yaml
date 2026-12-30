@@ -1,5 +1,0 @@
-kind: Added
-body: Docker Compose file ([docker-compose.yml](docker-compose.yml)) that runs the service next to BunMail with its own PostgreSQL, and an installation guide with backups, restore and updates ([docs/self-hosting.md](docs/self-hosting.md)).
-time: 2026-12-30T13:42:44.654506+01:00
-custom:
-    Issue: "15"
