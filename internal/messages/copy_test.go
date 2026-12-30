@@ -20,14 +20,14 @@ func TestCopyAndMove(t *testing.T) {
 	if err := pool.QueryRow(t.Context(), folder, alice).Scan(&trash); err != nil {
 		t.Fatalf("add a folder: %v", err)
 	}
-	mustExec(t, pool, `UPDATE messages SET flags = '{"\\Seen",work}', size = 100 + uid, internal_date = '2026-01-02' WHERE uid = 2`)
+	mustExec(t, pool, `UPDATE messages SET flags = '{"\\Seen",work}', size = 100 + uid, internal_date = '2026-01-02', spam_score = 7.5 WHERE uid = 2`)
 
 	// state has everything about the messages of a folder that must survive.
 	state := func(folder int64) (state string) {
 		t.Helper()
 		const query = `
-			SELECT b.next_uid || ' ' || b.highest_modseq || coalesce(string_agg(format(' %s:%s:%s:%s:%s:%s',
-				m.uid, m.modseq, coalesce(m.bunmail_inbound_id, '-'), m.size, array_to_string(m.flags, '+'), extract(year FROM m.internal_date)), '' ORDER BY m.uid), '')
+			SELECT b.next_uid || ' ' || b.highest_modseq || coalesce(string_agg(format(' %s:%s:%s:%s:%s:%s%s',
+				m.uid, m.modseq, coalesce(m.bunmail_inbound_id, '-'), m.size, array_to_string(m.flags, '+'), extract(year FROM m.internal_date), ':spam' || m.spam_score), '' ORDER BY m.uid), '')
 			FROM mailboxes b LEFT JOIN messages m ON m.mailbox_id = b.id WHERE b.id = $1 GROUP BY b.id`
 		if err := pool.QueryRow(t.Context(), query, folder).Scan(&state); err != nil {
 			t.Fatalf("read a folder: %v", err)
@@ -54,15 +54,15 @@ func TestCopyAndMove(t *testing.T) {
 	if err != nil || !slices.Equal(got.Source, []uint32{2, 3}) || !slices.Equal(got.Target, []uint32{7, 8}) {
 		t.Errorf("Copy() = %+v, %v", got, err)
 	}
-	copies := " 7:4:-:102:\\Seen+work:2026" + arrived(8, 4, "-")
+	copies := " 7:4:-:102:\\Seen+work:2026:spam7.5" + arrived(8, 4, "-")
 	expect("the copies", trash, "9 4"+copies)
-	expect("the originals", inbox, "6 7"+arrived(1, 2, "inb_0")+" 2:3:inb_1:102:\\Seen+work:2026"+arrived(3, 4, "inb_2")+arrived(4, 5, "inb_3")+arrived(5, 6, "inb_4"))
+	expect("the originals", inbox, "6 7"+arrived(1, 2, "inb_0")+" 2:3:inb_1:102:\\Seen+work:2026:spam7.5"+arrived(3, 4, "inb_2")+arrived(4, 5, "inb_3")+arrived(5, 6, "inb_4"))
 
 	got, err = service.Move(t.Context(), alice, inbox, trash, []uint32{4, 2, 99})
 	if err != nil || !slices.Equal(got.Source, []uint32{2, 4}) || !slices.Equal(got.Target, []uint32{9, 10}) {
 		t.Errorf("Move() = %+v, %v", got, err)
 	}
-	moved := copies + " 9:5:inb_1:102:\\Seen+work:2026" + arrived(10, 5, "inb_3")
+	moved := copies + " 9:5:inb_1:102:\\Seen+work:2026:spam7.5" + arrived(10, 5, "inb_3")
 	expect("the moved ones", trash, "11 5"+moved)
 	left := arrived(1, 2, "inb_0") + arrived(3, 4, "inb_2") + arrived(5, 6, "inb_4")
 	expect("what is left", inbox, "6 8"+left)
@@ -144,8 +144,8 @@ func TestMoveBothWays(t *testing.T) {
 	}
 	movers.Go(func() {
 		for i := range arriving {
-			if _, err := store.AddToInbox(t.Context(), delivery(alice, fmt.Sprintf("new_%d", i))); err != nil {
-				t.Errorf("AddToInbox() error = %v", err)
+			if _, err := store.Deliver(t.Context(), delivery(alice, fmt.Sprintf("new_%d", i))); err != nil {
+				t.Errorf("Deliver() error = %v", err)
 			}
 		}
 	})

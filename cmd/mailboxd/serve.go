@@ -18,6 +18,7 @@ import (
 	"github.com/mohamedboukari/bunmail-mailbox/internal/mailboxes"
 	"github.com/mohamedboukari/bunmail-mailbox/internal/management"
 	"github.com/mohamedboukari/bunmail-mailbox/internal/messages"
+	"github.com/mohamedboukari/bunmail-mailbox/internal/spam"
 	"github.com/mohamedboukari/bunmail-mailbox/internal/users"
 )
 
@@ -81,6 +82,13 @@ func serve(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, logger *
 	if err != nil {
 		return err
 	}
+	// Stays a nil interface when the check is off.
+	var spamFilter ingest.SpamFilter
+	if cfg.Spam.RspamdURL != "" {
+		if spamFilter, err = spam.NewRspamd(cfg.Spam.RspamdURL); err != nil {
+			return err
+		}
+	}
 	ingestService := ingest.NewService(
 		bunMail,
 		userService,
@@ -89,6 +97,7 @@ func serve(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, logger *
 			QueueSize:  ingestQueueSize,
 			CatchAll:   cfg.Ingest.CatchAllAddress,
 			RetryWaits: ingestRetryWaits,
+			SpamFilter: spamFilter,
 		},
 		logger,
 	)
@@ -144,6 +153,7 @@ func serve(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, logger *
 		"webhook_path", webhookPath,
 		"imap_addr", imapListener.Addr().String(),
 		"catch_all", cfg.Ingest.CatchAllAddress != "",
+		"spam_check", cfg.Spam.RspamdURL != "",
 		"management_api", cfg.Management.Secret != "",
 	)
 

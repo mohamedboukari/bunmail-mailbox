@@ -24,7 +24,8 @@ import (
 // receive delivers a message to users of the test server.
 func (m *testMail) receive(t *testing.T, id, raw string, at time.Time, userIDs ...int64) {
 	t.Helper()
-	if stored, err := m.messages.Receive(t.Context(), id, at, []byte(raw), userIDs); err != nil || stored != len(userIDs) {
+	incoming := messages.Incoming{InboundID: id, ReceivedAt: at, Raw: []byte(raw), UserIDs: userIDs}
+	if stored, err := m.messages.Receive(t.Context(), &incoming); err != nil || stored != len(userIDs) {
 		t.Fatalf("receive %s: %d, %v", id, stored, err)
 	}
 }

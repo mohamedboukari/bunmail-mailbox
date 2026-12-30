@@ -40,6 +40,27 @@ const testBunMailAPIKey = "test-bunmail-key-not-a-real-one-0000000"
 // testManagementSecret is plainly not a real secret.
 const testManagementSecret = "test-management-secret-not-a-real-one"
 
+func TestLoadSpam(t *testing.T) {
+	t.Parallel()
+
+	for value, want := range map[string]string{"": "", "  ": "", " http://rspamd:11333 ": "http://rspamd:11333", "https://spam.example.com/x": "https://spam.example.com/x"} {
+		env := validEnv()
+		env[envRspamdURL] = value
+		cfg, err := Load(mapLookup(env))
+		if err != nil || cfg.Spam.RspamdURL != want {
+			t.Errorf("Load() with %q = %q, %v, want %q", value, cfg.Spam.RspamdURL, err, want)
+		}
+	}
+	for _, value := range []string{"rspamd:11333", "ftp://rspamd", "http://:11333", "http://me:pw-marker@rspamd:11333"} {
+		env := validEnv()
+		env[envRspamdURL] = value
+		_, err := Load(mapLookup(env))
+		if !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), envRspamdURL) || strings.Contains(err.Error(), "pw-marker") {
+			t.Errorf("Load() with %q error = %v, want ErrInvalid for %s", value, err, envRspamdURL)
+		}
+	}
+}
+
 func TestLoad(t *testing.T) {
 	t.Parallel()
 

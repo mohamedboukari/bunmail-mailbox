@@ -30,9 +30,25 @@ var (
 	ErrFlagLimit = errors.New("too many or too long keywords")
 )
 
+// Incoming is one message received by BunMail, for all of its users.
+type Incoming struct {
+	// InboundID is BunMail's id of the message.
+	InboundID string
+	// ReceivedAt is when BunMail received it (INTERNALDATE).
+	ReceivedAt time.Time
+	// Raw is the message exactly as it was received.
+	Raw []byte
+	// UserIDs are the users who get it.
+	UserIDs []int64
+	// Junk puts it in Junk and not in the INBOX.
+	Junk bool
+	// SpamScore is what the spam check said, or nil when there was none.
+	SpamScore *float64
+}
+
 // Delivery is one message received by BunMail, for one user.
 type Delivery struct {
-	// UserID owns the INBOX the message goes to.
+	// UserID owns the folder the message goes to.
 	UserID int64
 	// InboundID is BunMail's id of the message. Together with UserID it is
 	// what keeps a message from being stored twice.
@@ -41,6 +57,10 @@ type Delivery struct {
 	Blob [sha256.Size]byte
 	// ReceivedAt is when BunMail received the message (INTERNALDATE).
 	ReceivedAt time.Time
+	// Junk asks for the Junk folder. A user without one gets it in the INBOX.
+	Junk bool
+	// SpamScore is what the spam check said, or nil when there was none.
+	SpamScore *float64
 }
 
 // Blob names the raw bytes of a message in the blob store.

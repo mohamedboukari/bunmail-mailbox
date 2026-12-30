@@ -3,6 +3,7 @@ package ingest
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -22,6 +23,7 @@ import (
 	"github.com/mohamedboukari/bunmail-mailbox/internal/db"
 	"github.com/mohamedboukari/bunmail-mailbox/internal/db/dbtest"
 	"github.com/mohamedboukari/bunmail-mailbox/internal/messages"
+	"github.com/mohamedboukari/bunmail-mailbox/internal/spam"
 	"github.com/mohamedboukari/bunmail-mailbox/internal/users"
 	"github.com/mohamedboukari/bunmail-mailbox/migrations"
 )
@@ -35,6 +37,8 @@ type inboundEmail struct {
 	recipients []string
 	raw        []byte
 	receivedAt time.Time
+	// remoteIP is the address of the sending server, or empty for null.
+	remoteIP string
 }
 
 // system is everything one test needs.
@@ -141,7 +145,12 @@ func (s *system) serveList(w http.ResponseWriter, r *http.Request) {
 }
 
 func (e *inboundEmail) asJSON() map[string]any {
+	var remoteIP, helo, from any
+	if e.remoteIP != "" {
+		remoteIP, helo, from = e.remoteIP, "mx.example.net", "bounces@example.net"
+	}
 	return map[string]any{
+		"remoteIp": remoteIP, "helo": helo, "envelopeFrom": from,
 		"id": e.id, "envelopeRecipients": e.recipients, "receivedAt": e.receivedAt,
 		// What the sender wrote. It must not matter.
 		"to": "bob@example.com", "from": "sender-marker@example.net", "subject": "subject-marker",
@@ -481,4 +490,82 @@ func TestCatchUpPositionNeverMovesBack(t *testing.T) {
 		}
 	}
 	s.wantReached(t, reached)
+}
+
+// The whole way of a message through the spam check, with an rspamd that knows
+// one word.
+func TestIngestFilesSpamInJunk(t *testing.T) {
+	t.Parallel()
+
+	s := newSystem(t, "")
+	s.addUser(t, alice, "active")
+	s.addUser(t, bob, "active")
+	if _, err := s.pool.Exec(t.Context(), `INSERT INTO mailboxes (user_id, name, special_use, uid_validity) SELECT id, 'Junk', '\Junk', 1 FROM users`); err != nil {
+		t.Fatalf("add Junk: %v", err)
+	}
+	var senders []string
+	down := false
+	rspamd := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if down {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		raw, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("read the message: %v", err)
+		}
+		senders = append(senders, strings.Join([]string{r.Header.Get("Ip"), r.Header.Get("Helo"), r.Header.Get("From"), strings.Join(r.Header["Rcpt"], "+")}, " "))
+		w.Header().Set("Content-Type", "application/json")
+		if bytes.Contains(raw, []byte("casino")) {
+			io.WriteString(w, `{"action":"add header","score":9.5,"symbols":{"CASINO":{"score":9.5,"options":["option-marker"]}}}`)
+			return
+		}
+		io.WriteString(w, `{"action":"no action","score":0.5}`)
+	}))
+	t.Cleanup(rspamd.Close)
+	filter, err := spam.NewRspamd(rspamd.URL)
+	if err != nil {
+		t.Fatalf("NewRspamd() error = %v", err)
+	}
+	s.service.options.SpamFilter = filter
+
+	s.arrive("inb_1", []byte("Subject: casino\r\n\r\n"), time.Now(), alice, bob)
+	s.inbox[0].remoteIP = "203.0.113.5"
+	if err := s.service.Ingest(t.Context(), "inb_1"); err != nil {
+		t.Fatalf("Ingest() error = %v", err)
+	}
+	s.receive(t, "inb_2", []byte("Subject: lunch\r\n\r\n"), alice)
+	// Found again by the catch-up, it is not checked again.
+	s.receive(t, "inb_2", []byte("Subject: lunch\r\n\r\n"), alice)
+	down = true
+	s.receive(t, "inb_3", []byte("Subject: casino\r\n\r\n"), alice)
+
+	s.wantMail(t, alice, "inb_2", "inb_3")
+	s.wantMail(t, bob)
+	const query = `
+		SELECT string_agg(format('%s %s %s', b.name, m.bunmail_inbound_id, m.spam_score), ', ' ORDER BY b.name DESC, m.uid)
+		FROM messages m JOIN mailboxes b ON b.id = m.mailbox_id JOIN users u ON u.id = m.user_id WHERE u.address = $1`
+	for address, want := range map[string]string{alice: "Junk inb_1 9.5, INBOX inb_2 0.5, INBOX inb_3 ", bob: "Junk inb_1 9.5"} {
+		var got string
+		if err := s.pool.QueryRow(t.Context(), query, address).Scan(&got); err != nil || got != want {
+			t.Errorf("mail of %s = %q, %v, want %q", address, got, err, want)
+		}
+	}
+	// Bounces and mail from before BunMail kept the server come without one.
+	if want := []string{"203.0.113.5 mx.example.net bounces@example.net " + alice + "+" + bob, "127.0.0.1   " + alice}; !slices.Equal(senders, want) {
+		t.Errorf("rspamd was told %q, want %q", senders, want)
+	}
+
+	logs := s.logs.String()
+	for _, want := range []string{`"junk":true,"spam_score":9.5,"spam_rules":["CASINO"]`, `"junk":false,"spam_score":0.5`, `"msg":"spam check failed, the message goes to the inbox"`} {
+		if !strings.Contains(logs, want) {
+			t.Errorf("log = %s, want %s", logs, want)
+		}
+	}
+	if got := strings.Count(logs, "update bunmail"); got != 1 {
+		t.Errorf("the warning about bunmail appears %d times, want once", got)
+	}
+	if strings.Contains(logs, "marker") || strings.Contains(logs, "casino") || strings.Contains(logs, "bounces@") {
+		t.Errorf("log = %s, it repeats the message", logs)
+	}
 }

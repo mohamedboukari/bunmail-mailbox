@@ -68,6 +68,7 @@ Ingest (internal/ingest: BunMail webhook → raw fetch → store per user)
 - **Features** (`internal/<feature>/`): one package per feature (`users`, `mailboxes`, `messages`, `ingest`). Business logic sits in `service.go`; SQL sits in `store.go`. See Feature layout below.
 - **IMAP** (`internal/imapserver/`): translates IMAP commands to service calls. No business logic and no SQL here.
 - **BunMail client** (`internal/bunmail/`): the only code that calls BunMail's API. Its own package because both `ingest` and `users` need it, and `ingest` uses `users`.
+- **Spam check** (`internal/spam/`): the only code that calls rspamd. It gives an opinion; what happens to the message is decided in `internal/ingest/`.
 - **Management API** (`internal/management/`): HTTP API that manages the accounts, off by default. Thin: it checks the secret and calls the users service, so a rule for accounts belongs in `internal/users/`. Every request is documented in `docs/api.md`.
 - **Installation** (`docker-compose.yml`, `docs/self-hosting.md`): operators follow the page word for word. When a setting, port, volume or log message on it changes, change the page in the same PR and run the commands of the changed step.
 - **Middleware** (`internal/middleware/`): request or session context. The lockout after wrong logins is in `internal/users/`, so that every way to log in has it.
@@ -81,7 +82,7 @@ Ingest (internal/ingest: BunMail webhook → raw fetch → store per user)
 ```
 cmd/mailboxd/                   main.go (start, stop), serve.go (wiring), admin.go (account commands)
 internal/
-  config/      config.go, env.go, imap.go, bunmail.go, database.go, management.go
+  config/      config.go, env.go, imap.go, bunmail.go, database.go, spam.go, management.go
   db/          db.go (pool), migrate.go
   users/       service.go, store.go, password.go (argon2id), throttle.go, sending_keys.go, types.go
   management/  handler.go, guard.go, serialize.go   (HTTP API to manage accounts)
@@ -89,6 +90,7 @@ internal/
   messages/    service.go, flags.go, expunge.go, copy.go, watch.go, store.go, blobs.go, types.go   (raw bytes, blobs)
   rfc822/      parse.go, header.go, value.go, envelope.go   (finds the parts of a raw message)
   ingest/      handler.go (webhook, thin), service.go, catchup.go, store.go
+  spam/        rspamd.go, types.go                  (asks rspamd about a message)
   bunmail/     client.go, inbound.go, sending_keys.go (BunMail API client)
   imapserver/  server.go, listener.go, connections.go, warner.go, certificate.go, session.go, idle.go, folders.go, fetch.go, content.go, flags.go, expunge.go, append.go, copy.go, search.go   (thin adapter over go-imap v2)
   middleware/  context.go

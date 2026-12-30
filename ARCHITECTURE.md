@@ -2,7 +2,7 @@
 
 How bunmail-mailbox is built and how it fits next to BunMail. The full design rationale, IMAP feature phases and milestones are in [docs/plan.md](docs/plan.md); this file describes the structure the code follows.
 
-> **Status:** `cmd/mailboxd` receives mail: it takes BunMail's webhook, looks for mail the webhook missed, and stores each message for its recipients. Accounts and app passwords are managed with the `mailboxd user`, `mailboxd app-password` and `mailboxd sending-key` commands, or by another program through the management API. Mail apps can log in over IMAP, see their folders, read messages and change their flags; deleting them follows. The spam check and `internal/middleware` are planned and land with their milestones.
+> **Status:** `cmd/mailboxd` receives mail: it takes BunMail's webhook, looks for mail the webhook missed, and stores each message for its recipients. Accounts and app passwords are managed with the `mailboxd user`, `mailboxd app-password` and `mailboxd sending-key` commands, or by another program through the management API. Mail apps can log in over IMAP, see their folders, read messages and change their flags; deleting them follows. `internal/middleware` is planned and lands with its milestone.
 
 ## Components
 
@@ -41,11 +41,19 @@ Ingest (internal/ingest: webhook -> raw fetch -> store per user)
 1. A message reaches BunMail on port 25 (MX). BunMail applies its STARTTLS, DNSBL and rate limit checks and stores the exact bytes and the envelope recipients (BunMail 0.15.0 or later).
 2. BunMail POSTs the HMAC-signed `email.received` webhook to bunmail-mailbox's internal URL.
 3. `ingest` verifies the signature and timestamp **before anything else** (see "Webhook receiver" below), answers BunMail at once and queues the inbound email id; a worker then fetches the envelope recipients (`GET /api/v1/inbound/:id`) and the message itself (`/:id/raw`) with the BunMail admin key (see "BunMail client" below).
-4. (Planned, #21) rspamd scores the message; likely spam goes to `Junk` instead of `INBOX` (if rspamd is down, `INBOX` and a warning).
+4. With `RSPAMD_URL` set, rspamd scores the message and likely spam goes to `Junk` instead of `INBOX` (see "Spam check" below).
 5. For each **envelope recipient** (RCPT TO, never the `To:` or `Cc:` headers) that belongs to a user, it writes the blob once (named by sha256) and adds a `messages` row to that user's mailbox, keyed on (user, BunMail inbound id) so a retried webhook never creates a second copy, and never brings back a message the user deleted. Recipients without a mailbox are ignored and logged, or go to the optional catch-all user (`INGEST_CATCHALL_ADDRESS`). A disabled user still receives mail: disabling stops the login, and nothing is missing when they are enabled again.
 6. Sessions of that user that wait with `IDLE` get a signal and look for changes.
 
 A periodic catch-up job lists BunMail's inbound mail and runs steps 3 to 6 for anything not stored yet, so mail sent while bunmail-mailbox was down longer than BunMail's webhook retries (about 81 minutes) still arrives.
+
+### Spam check
+
+`internal/spam` sends each new message once, whoever its recipients are, to `POST /checkv2` of an rspamd scan worker. rspamd decides with its own limits, and the actions `add header`, `rewrite subject`, `reject`, `quarantine` and `discard` mean `Junk`. Nothing is refused or deleted: BunMail has accepted the message already. The score is kept in `messages.spam_score`, and the log has it with the names of the rules, never their details, because those quote the message.
+
+- **No answer means `INBOX`** and a warning: rspamd is down, slower than 10 seconds or answers something else. Only a stop of the service during the check leaves the message for the next start.
+- **The sender comes from BunMail**, which returns the address, the HELO name and MAIL FROM of the connection. rspamd would otherwise take an address from the `Received` headers, and the sender writes those. When BunMail has none, rspamd is told `127.0.0.1`: it then skips the checks of the sender and only looks at the content.
+- **Mail apps are not checked:** what they store with `APPEND` is the user's own.
 
 ### Webhook receiver
 
@@ -206,7 +214,7 @@ Created by the files in `migrations/`. Every id is a `bigint` identity column un
 | `sending_keys` | `bunmail_key_id` (the primary key), `app_password_id`, `created_at` | `app_password_id` unique, references `app_passwords`, on delete **set null**: the row outlives the device until its key is revoked in BunMail |
 | `mailboxes` | `id`, `user_id`, `name`, `special_use` (`\Sent`, `\Drafts`, `\Trash`, `\Junk`, `\Archive` or null), `uid_validity`, `next_uid`, `highest_modseq`, `created_at` | `user_id` references `users`, on delete cascade. Unique (`user_id`, `name`); INBOX is only stored in capitals, because IMAP treats it as case-insensitive; at most one mailbox per user and special use. `uid_validity` and `next_uid` between 1 and 4294967295 |
 | `message_blobs` | `sha256` (`bytea`, 32 bytes, the primary key), `size`, `storage_key`, `created_at` | `storage_key` unique. The bytes live in the blob store on disk, never decoded or normalised |
-| `messages` | `id`, `user_id`, `mailbox_id`, `uid`, `blob_id`, `bunmail_inbound_id` (null for APPENDed mail), `size`, `internal_date`, `flags` (`text[]`: system flags and keywords), `modseq` | (`mailbox_id`, `user_id`) references `mailboxes`, on delete cascade. `blob_id` references `message_blobs`, on delete **restrict**. Unique (`mailbox_id`, `uid`). Unique (`user_id`, `bunmail_inbound_id`) where the id is not null |
+| `messages` | `id`, `user_id`, `mailbox_id`, `uid`, `blob_id`, `bunmail_inbound_id` (null for APPENDed mail), `size`, `internal_date`, `flags` (`text[]`: system flags and keywords), `modseq`, `spam_score` (null when there was no spam check) | (`mailbox_id`, `user_id`) references `mailboxes`, on delete cascade. `blob_id` references `message_blobs`, on delete **restrict**. Unique (`mailbox_id`, `uid`). Unique (`user_id`, `bunmail_inbound_id`) where the id is not null |
 | `ingested_messages` | `user_id`, `bunmail_inbound_id`, `ingested_at` | Primary key (`user_id`, `bunmail_inbound_id`). `user_id` references `users`, on delete cascade. No link to `messages`, on purpose |
 | `ingest_state` | `id` (boolean, always true), `started_at`, `last_received_at`, `updated_at` | Exactly one row: when the service was installed, and the catch-up high-water mark (last BunMail `received_at` processed) |
 | `schema_migrations` | `version`, `name`, `applied_at` | Written by the migration runner only |

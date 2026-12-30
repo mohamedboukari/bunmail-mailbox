@@ -28,7 +28,7 @@ func TestWatch(t *testing.T) {
 	ctx := t.Context()
 	receive := func(id string, users ...int64) func() error {
 		return func() error {
-			_, err := service.Receive(ctx, id, time.Now(), []byte("x"), users)
+			_, err := service.Receive(ctx, &Incoming{InboundID: id, ReceivedAt: time.Now(), Raw: []byte("x"), UserIDs: users})
 			return err
 		}
 	}

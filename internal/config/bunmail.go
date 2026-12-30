@@ -1,10 +1,6 @@
 package config
 
-import (
-	"errors"
-	"fmt"
-	"net/url"
-)
+import "errors"
 
 // Environment variables read by LoadBunMail.
 const (
@@ -30,7 +26,7 @@ type BunMail struct {
 func LoadBunMail(lookup LookupFunc) (BunMail, error) {
 	baseURL, urlErr := requiredEnv(lookup, envBunMailURL)
 	if urlErr == nil {
-		urlErr = validateBunMailURL(baseURL)
+		urlErr = validateBaseURL(envBunMailURL, baseURL)
 	}
 
 	apiKey, keyErr := requiredEnv(lookup, envBunMailAdminKey)
@@ -42,25 +38,4 @@ func LoadBunMail(lookup LookupFunc) (BunMail, error) {
 		return BunMail{}, err
 	}
 	return BunMail{URL: baseURL, APIKey: apiKey}, nil
-}
-
-// validateBunMailURL accepts http as well as https, because BunMail is
-// usually the next container on a private network. Credentials, a query or a
-// fragment have no use in it and point to a mistake. The cause of a parse
-// error is dropped because it repeats the value.
-func validateBunMailURL(raw string) error {
-	parsed, err := url.Parse(raw)
-	if err != nil {
-		return fmt.Errorf("%s: not a URL: %w", envBunMailURL, ErrInvalid)
-	}
-	if parsed.Scheme != "http" && parsed.Scheme != "https" {
-		return fmt.Errorf("%s: scheme must be http or https: %w", envBunMailURL, ErrInvalid)
-	}
-	if parsed.Hostname() == "" {
-		return fmt.Errorf("%s: host is missing: %w", envBunMailURL, ErrInvalid)
-	}
-	if parsed.User != nil || parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" {
-		return fmt.Errorf("%s: must not hold credentials, a query or a fragment: %w", envBunMailURL, ErrInvalid)
-	}
-	return nil
 }

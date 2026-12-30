@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"strconv"
 	"strings"
 )
@@ -64,6 +65,27 @@ func validateHeaderSecret(key, secret string, minLength int) error {
 	notPrintable := func(r rune) bool { return r <= ' ' || r > '~' }
 	if strings.ContainsFunc(secret, notPrintable) {
 		return fmt.Errorf("%s: holds a space or a character that is not ASCII: %w", key, ErrInvalid)
+	}
+	return nil
+}
+
+// validateBaseURL checks the URL of another service. It accepts http as well as
+// https, because that service is usually the next container on a private
+// network. Credentials, a query or a fragment have no use in it and point to a
+// mistake. The cause of a parse error is dropped because it repeats the value.
+func validateBaseURL(key, raw string) error {
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("%s: not a URL: %w", key, ErrInvalid)
+	}
+	if parsed.Scheme != "http" && parsed.Scheme != "https" {
+		return fmt.Errorf("%s: scheme must be http or https: %w", key, ErrInvalid)
+	}
+	if parsed.Hostname() == "" {
+		return fmt.Errorf("%s: host is missing: %w", key, ErrInvalid)
+	}
+	if parsed.User != nil || parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" {
+		return fmt.Errorf("%s: must not hold credentials, a query or a fragment: %w", key, ErrInvalid)
 	}
 	return nil
 }
