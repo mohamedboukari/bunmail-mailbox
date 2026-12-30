@@ -1,0 +1,176 @@
+--- a/imapserver/conn.go
++++ b/imapserver/conn.go
+@@ -215,6 +215,11 @@
+ 		name = "UID " + strings.ToUpper(subName)
+ 	}
+ 
++	// bunmail-mailbox: skip a command that needs a login when there is none.
++	if c.state == imap.ConnStateNotAuthenticated && needsLogin(name) {
++		return c.refuseBeforeLogin(tag, dec)
++	}
++
+ 	// TODO: handle multiple commands concurrently
+ 	sendOK := true
+ 	var err error
+@@ -340,6 +345,35 @@
+ 			return err
+ 		}
+ 		return fmt.Errorf("imapserver: fatal error: %v", err)
++	}
++	return nil
++}
++
++// needsLogin reports whether a known command is only valid after the login.
++func needsLogin(name string) bool {
++	switch name {
++	case "UNAUTHENTICATE", "ENABLE", "CREATE", "DELETE", "RENAME", "SUBSCRIBE", "UNSUBSCRIBE",
++		"STATUS", "LIST", "LSUB", "NAMESPACE", "IDLE", "SELECT", "EXAMINE", "CLOSE", "UNSELECT",
++		"APPEND", "FETCH", "UID FETCH", "EXPUNGE", "UID EXPUNGE", "STORE", "UID STORE",
++		"COPY", "UID COPY", "MOVE", "UID MOVE", "SEARCH", "UID SEARCH":
++		return true
++	default:
++		return false
++	}
++}
++
++// refuseBeforeLogin skips the rest of a command and answers it.
++func (c *Conn) refuseBeforeLogin(tag string, dec *imapwire.Decoder) error {
++	skipped := dec.DiscardLine()
++	if err := c.writeStatusResp(tag, &imap.StatusResponse{
++		Type: imap.StatusResponseTypeBad,
++		Code: imap.ResponseCodeClientBug,
++		Text: "This command is only valid after the login",
++	}); err != nil {
++		return err
++	}
++	if !skipped {
++		return c.Bye("Command line too long")
+ 	}
+ 	return nil
+ }
+--- a/imapserver/search.go
++++ b/imapserver/search.go
+@@ -10,6 +10,11 @@
+ 	"github.com/emersion/go-imap/v2/internal/imapwire"
+ )
+ 
++// maxInnerSearchKeys is how many NOT, OR and lists one search may have.
++//
++// bunmail-mailbox: a limit of ours, a mail app uses a few.
++const maxInnerSearchKeys = 100
++
+ func (c *Conn) handleSearch(tag string, dec *imapwire.Decoder, numKind NumKind) error {
+ 	if !dec.ExpectSP() {
+ 		return dec.Err()
+@@ -50,13 +55,14 @@
+ 	}
+ 
+ 	var criteria imap.SearchCriteria
++	inner := maxInnerSearchKeys
+ 	for {
+ 		var err error
+ 		if atom != "" {
+-			err = readSearchKeyWithAtom(&criteria, dec, atom)
++			err = readSearchKeyWithAtom(&criteria, dec, atom, &inner)
+ 			atom = ""
+ 		} else {
+-			err = readSearchKey(&criteria, dec)
++			err = readSearchKey(&criteria, dec, &inner)
+ 		}
+ 		if err != nil {
+ 			return fmt.Errorf("in search-key: %w", err)
+@@ -190,18 +196,38 @@
+ 	})
+ }
+ 
+-func readSearchKey(criteria *imap.SearchCriteria, dec *imapwire.Decoder) error {
++// readSearchKey reads one key. inner is how many NOT, OR and lists are left.
++func readSearchKey(criteria *imap.SearchCriteria, dec *imapwire.Decoder, inner *int) error {
+ 	var key string
+ 	if maybeReadSearchKeyAtom(dec, &key) {
+-		return readSearchKeyWithAtom(criteria, dec, key)
++		return readSearchKeyWithAtom(criteria, dec, key, inner)
+ 	}
++	if err := takeInnerSearchKey(inner); err != nil {
++		return err
++	}
+ 	return dec.ExpectList(func() error {
+-		return readSearchKey(criteria, dec)
++		return readSearchKey(criteria, dec, inner)
+ 	})
+ }
+ 
+-func readSearchKeyWithAtom(criteria *imap.SearchCriteria, dec *imapwire.Decoder, key string) error {
++func takeInnerSearchKey(inner *int) error {
++	if *inner--; *inner < 0 {
++		return &imap.Error{
++			Type: imap.StatusResponseTypeNo,
++			Code: imap.ResponseCodeLimit,
++			Text: "Too many conditions in one search",
++		}
++	}
++	return nil
++}
++
++func readSearchKeyWithAtom(criteria *imap.SearchCriteria, dec *imapwire.Decoder, key string, inner *int) error {
+ 	key = strings.ToUpper(key)
++	if key == "NOT" || key == "OR" {
++		if err := takeInnerSearchKey(inner); err != nil {
++			return err
++		}
++	}
+ 	switch key {
+ 	case "ALL":
+ 		// nothing to do
+@@ -307,7 +333,7 @@
+ 			return dec.Err()
+ 		}
+ 		var not imap.SearchCriteria
+-		if err := readSearchKey(&not, dec); err != nil {
++		if err := readSearchKey(&not, dec, inner); err != nil {
+ 			return err
+ 		}
+ 		criteria.Not = append(criteria.Not, not)
+@@ -316,13 +342,13 @@
+ 			return dec.Err()
+ 		}
+ 		var or [2]imap.SearchCriteria
+-		if err := readSearchKey(&or[0], dec); err != nil {
++		if err := readSearchKey(&or[0], dec, inner); err != nil {
+ 			return err
+ 		}
+ 		if !dec.ExpectSP() {
+ 			return dec.Err()
+ 		}
+-		if err := readSearchKey(&or[1], dec); err != nil {
++		if err := readSearchKey(&or[1], dec, inner); err != nil {
+ 			return err
+ 		}
+ 		criteria.Or = append(criteria.Or, or)
+--- a/internal/imapwire/decoder.go
++++ b/internal/imapwire/decoder.go
+@@ -58,7 +58,8 @@
+ 	// and needs to be fully buffered in memory.
+ 	CheckBufferedLiteralFunc func(size int64, nonSync bool) error
+ 	// MaxSize defines a maximum number of bytes to be read from the input.
+-	// Literals are ignored. When exceeded, ErrDecoderMaxSize is returned.
++	// Literals that are buffered in memory count, others are ignored. When
++	// exceeded, ErrDecoderMaxSize is returned.
+ 	MaxSize int64
+ 
+ 	r         *bufio.Reader
+@@ -614,6 +615,14 @@
+ 	if !ok {
+ 		return false
+ 	}
++	// bunmail-mailbox: MaxSize is for the command with its literals.
++	if dec.MaxSize > 0 && lit.Size() > dec.MaxSize-dec.readBytes {
++		if !nonSync {
++			lit.cancel()
++		}
++		return dec.returnErr(ErrDecoderMaxSize)
++	}
++	dec.readBytes += lit.Size()
+ 	if dec.CheckBufferedLiteralFunc != nil {
+ 		if err := dec.CheckBufferedLiteralFunc(lit.Size(), nonSync); err != nil {
+ 			// If literal is non-synchronizing, we can't cancel it: the client

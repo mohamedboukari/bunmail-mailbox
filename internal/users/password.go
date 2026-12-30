@@ -90,8 +90,9 @@ const (
 	saltLength = 16
 	hashLength = 32
 	// maxHashes is how many hashes run at once. Each takes 19 MiB, and
-	// anybody who can reach the login can ask for one.
-	maxHashes = 4
+	// anybody who can reach the login can ask for one. Two leave room
+	// for everything else in a small container.
+	maxHashes = 2
 )
 
 // errBadHash reports a stored hash that cannot be read.

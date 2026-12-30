@@ -3,6 +3,8 @@ gitignore_excludes: true
 # changie writes its fragments with 4-space indents; they are generated, not hand-edited.
 exclude:
   - .changes
+  # The library with our patch stays as its authors wrote it.
+  - internal/third_party
 formatter:
   type: basic
   retain_line_breaks_single: true

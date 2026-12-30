@@ -113,7 +113,7 @@ func (s *session) sendMessage(w *goimap.FetchWriter, message *messages.Message, 
 			defer func() { _ = raw.Close() }() // It was only read.
 			content, err = readContent(raw, message.Size, options)
 		}
-		if errors.Is(err, messages.ErrDamaged) {
+		if errors.Is(err, messages.ErrDamaged) || errors.Is(err, errTooMuchHeader) {
 			return err
 		}
 		if err != nil {

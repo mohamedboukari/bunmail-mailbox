@@ -10,6 +10,17 @@ import (
 	"github.com/mohamedboukari/bunmail-mailbox/internal/rfc822"
 )
 
+// maxHeaderText is how much text from headers is kept in memory for one message.
+// Everything else is read from the disk while it is sent.
+const maxHeaderText = 1 << 20
+
+// errTooMuchHeader answers a FETCH that asks for more than maxHeaderText.
+var errTooMuchHeader = &imap.Error{
+	Type: imap.StatusResponseTypeNo,
+	Code: imap.ResponseCodeLimit,
+	Text: "Too many header fields in one command, please ask for less",
+}
+
 // content is what a FETCH needs from the raw bytes of a message. Our own parser
 // finds it, because the one of the library fails on broken mail, which is
 // common, and takes gigabytes for some messages made for it.
@@ -45,6 +56,7 @@ func readContent(raw io.ReaderAt, size int64, options *imap.FetchOptions) (conte
 	if options.BodyStructure != nil {
 		found.structure = structure(parts)
 	}
+	left := int64(maxHeaderText)
 	for _, section := range options.BodySection {
 		reader := message
 		switch {
@@ -55,6 +67,11 @@ func readContent(raw io.ReaderAt, size int64, options *imap.FetchOptions) (conte
 		}
 		if err != nil {
 			return content{}, err
+		}
+		if len(section.HeaderFields)+len(section.HeaderFieldsNot) > 0 {
+			if left -= reader.Size(); left < 0 {
+				return content{}, errTooMuchHeader
+			}
 		}
 		found.sections = append(found.sections, reader)
 	}

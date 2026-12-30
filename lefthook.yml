@@ -8,6 +8,9 @@ pre-commit:
   jobs:
     - name: go-fmt
       glob: "*.go"
+      # The library with our patch stays as its authors wrote it.
+      exclude:
+        - "internal/third_party/**"
       run: |
         GL=$(command -v golangci-lint || echo "$(go env GOPATH)/bin/golangci-lint")
         "$GL" fmt {staged_files}
@@ -31,6 +34,7 @@ pre-commit:
       # changie fragments are generated (see .yamlfmt.yaml).
       exclude:
         - ".changes/**"
+        - "internal/third_party/**"
       run: go tool -modfile=tools.mod yamlfmt {staged_files}
       stage_fixed: true
 
